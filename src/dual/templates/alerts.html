@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>Alerts</h2>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+<p>Every channel has its own on/off switch and its own pick of which decisions trigger it. Alerts go out in the background,
+so they never delay traffic. Each channel sends at most 60 a minute, and alerts carry metadata only: action, entity types, reasons,
+destination, client IP and event id. Never the detected values. Secrets (passwords, webhook URLs) are stored
+encrypted and never shown again. Leave them blank to keep the stored value.</p>
+
+<div class="kpis">
+<a class="kpi" href="#deliveries"><b>{{ ap.total }}</b><span>Alerts sent (recent)</span></a>
+<a class="kpi{% if ap.failed %} hot{% endif %}" href="#deliveries"><b>{{ ap.failed }}</b><span>Failed deliveries</span></a>
+<div class="kpi"><b>{{ dropped }}</b><span>Dropped (rate limit)</span></div>
+</div>
+<div class="charts">
+<div class="chart"><h4>Alert trend, last 24 hours</h4>{{ ap.trend }}</div>
+<div class="chart"><h4>Severity distribution</h4>{{ ap.severity }}</div>
+<div class="chart"><h4>Alert sources (channels)</h4>{{ ap.sources }}</div>
+</div>
+
+{% macro common(ch) %}
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label><input type="checkbox" name="enabled" {% if cfg[ch].enabled %}checked{% endif %}> <b>Enabled</b></label>
+<p>Send for:
+{% for a in alert_actions %}<label class="inline"><input type="checkbox" name="actions" value="{{ a }}" {% if a in cfg[ch].actions %}checked{% endif %}> <span class="a a-{{ a }}">{{ a }}</span></label>{% endfor %}
+</p>
+{% endmacro %}
+{% macro secret(ch, field, label) %}
+<label>{{ label }} <input type="password" name="{{ field }}" autocomplete="off" placeholder="{% if has_secret[ch][field] %}stored (leave blank to keep){% else %}not set{% endif %}"></label>
+{% if has_secret[ch][field] %}<label><input type="checkbox" name="clear_{{ field }}"> Remove the stored {{ label | lower }}</label>{% endif %}
+{% endmacro %}
+{% macro buttons(ch) %}
+<button>Save</button></form>
+<form method="post" action="/alerts/{{ ch }}/test"><input type="hidden" name="csrf" value="{{ session.csrf }}"><p><button>Send test alert</button> <small>(uses the saved settings, even when disabled)</small></p></form>
+{% endmacro %}
+
+<h3 id="email">E-mail (SMTP)</h3>
+<form method="post" action="/alerts/email">{{ common("email") }}
+<label>SMTP server <input type="text" name="host" value="{{ cfg.email.host }}" placeholder="smtp.office365.com"></label>
+<label>Port <input type="number" name="port" value="{{ cfg.email.port }}"></label>
+<label>Security <select name="security">{% for v in ["starttls", "ssl", "none"] %}<option {% if cfg.email.security == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Username <input type="text" name="username" value="{{ cfg.email.username }}"></label>
+{{ secret("email", "password", "Password") }}
+<label>From <input type="text" name="sender" value="{{ cfg.email.sender }}" placeholder="dlp@company.co.il"></label>
+<label>To (comma separated) <input type="text" name="to" value="{{ cfg.email.to }}" placeholder="soc@company.co.il, ciso@company.co.il"></label>
+{{ buttons("email") }}
+
+<h3 id="teams">Microsoft Teams</h3>
+<form method="post" action="/alerts/teams">{{ common("teams") }}
+{{ secret("teams", "url", "Webhook URL") }}
+<p><small>In the Teams channel, go to &hellip; &rarr; Workflows &rarr; "Post to a channel when a webhook request is received" (or use an Incoming Webhook connector) and paste its URL above.</small></p>
+{{ buttons("teams") }}
+
+<h3 id="webhook">Generic webhook (JSON POST)</h3>
+<form method="post" action="/alerts/webhook">{{ common("webhook") }}
+{{ secret("webhook", "url", "URL") }}
+{{ secret("webhook", "auth_header", "Auth header") }}
+<p><small>Auth header: <code>Bearer xyz</code> (sent as Authorization) or <code>X-Api-Key: xyz</code>. Body: <code>{"source": "dual-intelligence-dlp", "alert": {...}}</code></small></p>
+{{ buttons("webhook") }}
+
+<h3 id="syslog">Syslog / SIEM</h3>
+<form method="post" action="/alerts/syslog">{{ common("syslog") }}
+<label>Host <input type="text" name="host" value="{{ cfg.syslog.host }}" placeholder="siem.company.local"></label>
+<label>Port <input type="number" name="port" value="{{ cfg.syslog.port }}"></label>
+<label>Protocol <select name="protocol">{% for v in ["udp", "tcp"] %}<option {% if cfg.syslog.protocol == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Format <select name="format">{% for v in ["cef", "json"] %}<option {% if cfg.syslog.format == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<p><small>RFC 5424 syslog, facility local0, carrying either a CEF message (ArcSight / Sentinel / QRadar / Splunk) or JSON.</small></p>
+{{ buttons("syslog") }}
+
+<h3 id="eventlog">Windows Event Log</h3>
+<form method="post" action="/alerts/eventlog">{{ common("eventlog") }}
+<p><small>Writes to the Application log under source <code>DualIntelligenceDLP</code>, with IDs 101 block, 102 review, 103 warn and 104 mask.
+The first write creates the source. That needs the proxy running as Administrator.</small></p>
+{{ buttons("eventlog") }}
+
+<h3 id="deliveries">Recent deliveries</h3>
+{% if dropped %}<div class="warn">{{ dropped }} alert(s) dropped (rate limit or full queue).</div>{% endif %}
+<table><tr><th>Time</th><th>Channel</th><th>Event</th><th>Action</th><th>Result</th></tr>
+{% for h in history %}<tr><td class="mono">{{ h.ts | when }}</td><td>{{ h.channel }}</td><td>{% if h.event_id and h.event_id != "test" %}<a href="/events/{{ h.event_id }}">{{ h.event_id }}</a>{% else %}{{ h.event_id }}{% endif %}</td>
+<td><span class="a a-{{ h.action }}">{{ h.action }}</span></td><td>{% if h.ok %}sent{% else %}<span class="bad">{{ h.detail }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">Nothing sent yet</td></tr>{% endfor %}</table>
+{% endblock %}

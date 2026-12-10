@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<p class="muted mono">IAI ITC DLP &middot; MANAGEMENT</p>
+<h2>Sign in</h2>
+{% if error %}<div class="warn">{{ error }}</div>{% endif %}
+<form method="post" action="/login">
+<label>Username <input type="text" name="username" value="admin" autocomplete="username"></label>
+<label>Password <input type="password" name="password" autocomplete="current-password"></label>
+<button>Sign in</button></form>
+{% endblock %}

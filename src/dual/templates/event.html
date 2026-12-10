@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>Event <span class="mono">{{ event.id }}</span></h2>
+<p><span class="a a-{{ event.action }}">{{ event.action }}</span> &middot; <span class="mono">{{ event.ts | when }}</span> &middot; {{ event.destination }}</p>
+<table class="kv">
+{% for k in ["ts","direction","mode","request_id","client","host","user","destination","action","enforced","case_id","latency_ms","gemma_latency_ms","segments","body_kind"] %}
+<tr><th>{{ k }}</th><td>{% if k == "ts" %}<span class="mono">{{ event.ts | when }}</span> <small>({{ event.ts }})</small>{% else %}{{ event.get(k) }}{% endif %}</td></tr>{% endfor %}
+<tr><th>engines</th><td>{{ event.engines }}</td></tr>
+<tr><th>engine errors</th><td>{{ event.engine_errors }}</td></tr>
+<tr><th>agreement</th><td>{{ event.agreement }}</td></tr>
+<tr><th>reasons</th><td>{% for r in event.reasons %}<code>{{ r }}</code><br>{% endfor %}</td></tr>
+{% if event.ai %}<tr><th>AI assessment</th><td>intent <b>{{ event.ai.intent }}</b>, risk <b>{{ event.ai.risk_score }}</b>/100, recommends <b>{{ event.ai.recommended_action }}</b><br>{{ event.ai.rationale }}</td></tr>{% endif %}
+{% if event.behavior %}<tr><th>behaviour</th><td>score <b>{{ event.behavior.score }}</b>: {{ event.behavior.factors | join(", ") }}</td></tr>{% endif %}
+{% if event.excepted_types %}<tr><th>exceptions applied</th><td>{{ event.excepted_types | join(", ") }}</td></tr>{% endif %}
+{% if event.outcome %}<tr><th>outcome</th><td>{{ event.outcome }}</td></tr>{% endif %}
+{% if event.user_justification %}<tr><th>user justification</th><td>{{ event.user_justification }}</td></tr>{% endif %}
+{% if event.excerpt %}<tr><th>redacted excerpt</th><td><pre>{{ event.excerpt }}</pre></td></tr>{% endif %}
+</table>
+{% set idn = event.identity or {} %}
+{% if idn or event.user_key or event.identity_headers_ignored %}
+<h3>Identity</h3>
+{% if event.identity_headers_ignored %}<div class="warn">The client tried to send its own identity headers ({{ event.identity_headers_ignored | join(", ") }}). They were ignored: identity only comes from proxy authentication or a portal sign-in.</div>{% endif %}
+<table class="kv">
+<tr><th>Identity</th><td>{% if event.identity_verified %}<span class="ok">Verified</span>{% if idn.auth_method %} by {{ idn.auth_method | replace("_", " ") }}{% endif %}{% else %}<span class="bad">Not verified</span> <small>(only the IP address is known)</small>{% endif %}</td></tr>
+<tr><th>User</th><td>{{ idn.whoami or idn.username or event.user or "-" }}{% if idn.display_name %} <small>{{ idn.display_name }}</small>{% endif %}</td></tr>
+{% if idn.user_id %}<tr><th>User ID</th><td class="mono"><a href="/events?user_id={{ idn.user_id | urlencode }}">{{ idn.user_id }}</a></td></tr>{% endif %}
+{% if idn.email %}<tr><th>Email</th><td>{{ idn.email }}</td></tr>{% endif %}
+{% if idn.department or idn.title %}<tr><th>Department and title</th><td>{% if idn.department %}<a href="/events?department={{ idn.department | urlencode }}">{{ idn.department }}</a>{% endif %}{% if idn.department and idn.title %}, {% endif %}{{ idn.title or "" }}</td></tr>{% endif %}
+{% if idn.hostname or idn.device_id %}<tr><th>Device</th><td class="mono"><a href="/events?device={{ (idn.hostname or idn.device_id) | urlencode }}">{{ idn.hostname or idn.device_id }}</a>{% if idn.hostname and idn.device_id %} <small>({{ idn.device_id }})</small>{% endif %}</td></tr>{% endif %}
+{% if idn.groups %}<tr><th>Groups</th><td>{% for g in idn.groups[:10] %}<span class="tag">{{ g }}</span>{% endfor %}{% if idn.groups | length > 10 %} <small>and {{ idn.groups | length - 10 }} more</small>{% endif %}</td></tr>{% endif %}
+{% if profile %}<tr><th>Profile</th><td><a href="/users/intel/{{ profile | urlencode }}">Open the user intelligence profile</a> &middot; <a href="/events?user_key={{ profile | urlencode }}">all events of this user</a></td></tr>{% endif %}
+{% if event.identity_reasons %}<tr><th>Identity reasons</th><td>{% for r in event.identity_reasons %}<code>{{ r }}</code> {% endfor %}</td></tr>{% endif %}
+</table>
+{% endif %}
+{% if event.ueba %}{% set ub = event.ueba %}
+<h3>Behaviour</h3>
+<table class="kv">
+<tr><th>Behaviour score</th><td><b>{{ ub.score }}</b>/100 for this request{% if ub.learning %} <small>(the profile is still learning, so anomalies are informational only)</small>{% endif %}</td></tr>
+<tr><th>User risk</th><td><b>{{ ub.user_risk }}</b>/100 <span class="lvl lvl-{{ ub.user_level }}">{{ ub.user_level }}</span></td></tr>
+<tr><th>Anomalies</th><td>{% for a in ub.anomalies or [] %}<span class="sev sev-{{ (a.severity or '') | upper }}">{{ type_label(a.type) }}</span>{% if a.points %} <small>+{{ a.points }} pts</small>{% elif a.informational %} <small>informational</small>{% elif a.suppressed %} <small>suppressed</small>{% endif %}<br><small>{{ a.detail }}</small><br>{% else %}None{% endfor %}</td></tr>
+{% if ub.reasons %}<tr><th>Behaviour reasons</th><td>{% for r in ub.reasons %}<code>{{ r }}</code> {% endfor %}</td></tr>{% endif %}
+</table>
+{% endif %}
+<h3>Findings</h3>
+<table><tr><th>Status</th><th>Category</th><th>Types</th><th>Severity</th><th>Segment</th><th>Span</th><th>Engines</th></tr>
+{% for f in event.findings %}
+<tr><td>{{ f.status }}</td><td>{{ f.category }}</td><td>{{ f.types | join(", ") if f.types else "" }}</td><td>{{ f.severity }}</td><td>{{ f.segment }}</td><td>{{ f.span }}</td><td>{{ f.sources | join(", ") if f.sources else "" }}</td></tr>
+{% else %}<tr><td colspan="7" class="empty">No findings</td></tr>{% endfor %}
+</table>
+{% endblock %}

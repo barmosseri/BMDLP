@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>AI &amp; Learning</h2>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+<p>Rules always decide first. The AI and the behaviour score can only make a decision <b>stricter</b>
+(alert, warn, review or block). They never let through what a rule stops. Everything learned here is visible and reversible.
+AI engine: <b>{{ gemma.spec.label }}</b> {% if gemma.enabled %}({{ gemma.model or gemma.spec.default_model }}){% else %}(disabled). Set it up in <a href="/settings">Settings</a> and use mode <code>dual_strict</code>{% endif %}.</p>
+
+<h3 id="performance">AI detection performance</h3>
+{% set en = ai.engines %}
+<div class="two">
+<div class="chart"><h4>AI vs DLP detections (events in memory)</h4>{{ en.chart }}</div>
+<div><h4>Model accuracy</h4>
+<table><tr><th>Engine</th><th class="num">Confirmed</th><th class="num">False positives</th><th class="num">Precision</th></tr>
+{% for a in ai.accuracy %}<tr><td>{{ a.engine }}</td><td class="num">{{ a.tp }}</td><td class="num">{{ a.fp }}</td><td class="num">{{ "%d%%" % a.precision if a.precision is not none else "-" }}</td></tr>{% endfor %}</table>
+<p class="hint">From review cases analysts closed. A case counts for each engine that reported one of its findings. {{ en.ai_extra_pct }}% of findings in memory were caught only by the AI engine.</p></div>
+</div>
+<div class="chart"><h4>Learning trend: analyst verdicts per day, last 30 days</h4>{{ ai.trend }}</div>
+
+<h3 id="sync">AI to DLP learning</h3>
+<p>When the AI keeps finding the same sensitive value that the DLP engine missed, it becomes a learned item. Approve it and the DLP engine detects it from then on, without the AI. Reject it to stop it being proposed.
+{{ sync.learned_items }} active, {{ sync.pending_approvals }} waiting for approval, {{ sync.observing }} being observed, {{ sync.rejected }} rejected.
+AI hints confirmed {{ sync.hints_confirmed }}, refuted {{ sync.hints_refuted }}.</p>
+<table><tr><th>Item</th><th>Types</th><th>Category</th><th class="num">Seen</th><th>First seen</th><th></th></tr>
+{% for it in sync_pending %}<tr><td class="mono">{{ it.id }}</td><td>{% for t in it.types %}<a href="/events?type={{ t | urlencode }}">{{ t }}</a> {% endfor %}</td><td>{{ it.category }} <small>{{ it.severity }}</small></td><td class="num">{{ it.occurrences }}</td><td class="mono nowrap">{{ it.first_seen | when }}</td>
+<td class="row-actions"><form method="post" action="/intelligence/sync/{{ it.id }}/approve"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Approve</button></form>
+<form method="post" action="/intelligence/sync/{{ it.id }}/reject"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Reject</button></form></td></tr>
+{% else %}<tr><td colspan="6" class="empty">Nothing waiting for approval.</td></tr>{% endfor %}</table>
+{% if sync_learned %}<h4>Active learned items</h4><table><tr><th>Item</th><th>Types</th><th class="num">Seen</th><th>Approved by</th><th></th></tr>
+{% for it in sync_learned %}<tr><td class="mono">{{ it.id }}</td><td>{{ it.types | join(", ") }}</td><td class="num">{{ it.occurrences }}</td><td>{{ it.approved_by or "automatic" }}</td>
+<td><form method="post" action="/intelligence/sync/{{ it.id }}/reject"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Reject</button></form></td></tr>{% endfor %}</table>{% endif %}
+{% if sync_observing %}<p class="hint">{{ sync_observing | length }} item(s) still observed, not yet seen often enough to propose ({{ sync.min_occurrences }} sightings needed).</p>{% endif %}
+
+<form method="post" action="/intelligence">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<h3>Policy-aware AI</h3>
+<label>Organisation context: tell the AI what your business is, what's normal and what must never leave
+<textarea name="org_context" rows="5" placeholder="e.g. We are an Israeli insurance company. Customer Teudat Zehut numbers, claims and medical data must never go to external AI tools. Sharing code snippets with GitHub is normal for developers.">{{ intel.org_context }}</textarea></label>
+<label><input type="checkbox" name="share_rules_with_ai" {% if intel.share_rules_with_ai %}checked{% endif %}> Give the AI the DLP rules (pattern names, categories and actions, but not your secret terms)</label>
+<label><input type="checkbox" name="ai_enforcement" {% if intel.ai_enforcement %}checked{% endif %}> Let the AI verdict escalate decisions</label>
+<label>&hellip; when its risk score is at least <input type="number" name="ai_min_risk" min="0" max="100" value="{{ intel.ai_min_risk }}" class="n"> / 100,
+up to at most <select name="ai_max_action" class="fit">{% for a in actions_cap %}<option {% if a == intel.ai_max_action %}selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+<label>Labelled examples sent to the AI with each request <input type="number" name="ai_examples" min="0" max="30" value="{{ intel.ai_examples }}" class="n"></label>
+<label><input type="checkbox" name="keep_excerpts" {% if intel.keep_excerpts %}checked{% endif %}> Keep a redacted excerpt of flagged requests for analysts and learning (detected values become [TYPE])</label>
+
+<h3>Behaviour analytics</h3>
+<label><input type="checkbox" name="behavior_enabled" {% if intel.behavior_enabled %}checked{% endif %}> Score each computer's behaviour (bursts, new destinations, repeated blocks, off-hours, volume)</label>
+<label>Alert the security team at score <input type="number" name="behavior_alert_score" min="1" max="100" value="{{ intel.behavior_alert_score }}" class="n">
+&middot; block at score <input type="number" name="behavior_block_score" min="0" max="100" value="{{ intel.behavior_block_score }}" class="n"> (0 = never block on behaviour)</label>
+<label>Burst = this many sensitive requests in 10 minutes <input type="number" name="behavior_burst" min="2" max="1000" value="{{ intel.behavior_burst }}" class="n"></label>
+
+<h3>Warnings to users</h3>
+<label><input type="radio" name="warn_style" value="confirm" {% if intel.warn_style == "confirm" %}checked{% endif %} class="fit"> <b>Confirm</b>: hold the request. The user sees why, confirms with a justification, then resends (recommended)</label>
+<label><input type="radio" name="warn_style" value="notify" {% if intel.warn_style == "notify" %}checked{% endif %} class="fit"> <b>Notify</b>: send it and show a warning banner or notification</label>
+<label>A confirmation is valid for <input type="number" name="confirm_valid_minutes" min="1" max="1440" value="{{ intel.confirm_valid_minutes }}" class="n"> minutes (same computer, destination and data)</label>
+<button>Save</button>
+</form>
+
+<h3 id="notify">User notifications</h3>
+{% if pac_base %}
+<p>The tray agent shows users desktop notifications for block, warn, mask and review decisions. It's installed by the
+verified setup command on the <a href="/settings">Settings</a> page. Block pages and API errors link to
+<code>{{ pac_base }}/n/&lt;token&gt;</code>, where the user can see the details, confirm a warning or request an exception (which shows up in <a href="/cases">Review cases</a>).</p>
+{% else %}<p>The client portal runs with the auto-setup server (<code>proxy.pac_port</code>), and that isn't running.</p>{% endif %}
+
+<h3 id="exceptions">Approved exceptions</h3>
+<p>You create these from <a href="/cases">Review cases</a> with "Approve exception". From then on, the exact value (matched by keyed fingerprint) isn't flagged in that scope.</p>
+<table><tr><th>Id</th><th>Types</th><th>Scope</th><th>Expires</th><th>Hits</th><th>By / note</th><th></th></tr>
+{% for e in exceptions %}
+<tr><td>{{ e.id }}</td><td>{{ e.types | join(", ") }}</td><td>{{ e.scope }} {{ e.destination }}{{ e.client }}</td>
+<td>{% if e.expires %}{{ ((e.expires - e.created) / 86400) | round(0) | int }} days after creation{% else %}never{% endif %}</td>
+<td>{{ e.hits }}</td><td>{{ e.by }} {{ e.note }}</td>
+<td><form method="post" action="/intelligence/exceptions/{{ e.id }}/revoke"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Revoke</button></form></td></tr>
+{% else %}<tr><td colspan="7">None</td></tr>{% endfor %}
+</table>
+
+<h3 id="health">Rule health (from {{ feedback }} analyst label(s))</h3>
+<table><tr><th>Detector</th><th>Correct</th><th>False positives</th><th>Misses</th><th>Precision</th><th>Hint</th></tr>
+{% for r in stats %}
+<tr><td>{{ r.type }}</td><td>{{ r.tp }}</td><td>{{ r.fp }}</td><td>{{ r.fn }}</td><td>{{ r.precision if r.precision is not none else "-" }}</td><td>{{ r.hint }}</td></tr>
+{% else %}<tr><td colspan="6">No labels yet. Resolve cases to start measuring each rule.</td></tr>{% endfor %}
+</table>
+
+<h3 id="review">AI rule review</h3>
+<p>The AI reads the rule health, your patterns and the redacted false positives, then proposes changes. Nothing changes until you click Apply.</p>
+<form method="post" action="/intelligence/review"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Ask the AI to review the rules</button></form>
+{% if not stats %}<p class="hint">No analyst labels yet, so the AI can only check your patterns and actions on their own. Resolve cases in <a href="/cases">Review cases</a> to give it precision data.</p>{% endif %}
+<table><tr><th>Rule</th><th>Change</th><th>Value</th><th>Rationale</th><th></th></tr>
+{% for g in suggestions %}
+<tr><td>{{ g.rule }}</td><td>{{ g.change }}</td><td><code>{{ g.value }}</code>{% if g.invalid %}<br><b>invalid:</b> {{ g.invalid }}{% endif %}</td><td>{{ g.rationale }}</td>
+<td><form method="post" action="/intelligence/suggestions/{{ g.id }}"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+{% if not g.invalid %}<button name="op" value="apply">Apply</button>{% endif %} <button name="op" value="dismiss">Dismiss</button></form></td></tr>
+{% else %}<tr><td colspan="5">No suggestions</td></tr>{% endfor %}
+</table>
+
+<h3>Train your own model</h3>
+<p>{{ examples }} labelled example(s) collected. You can download a fine-tuning dataset (OpenAI chat JSONL, which most fine-tuning tools accept, with values already replaced by [TYPE])
+or an Ollama Modelfile that bakes the examples into a local model:
+<a href="/intelligence/dataset.jsonl">dlp_finetune.jsonl</a> &middot; <a href="/intelligence/Modelfile">Modelfile</a>.
+Then run <code>ollama create dlp-gemma -f Modelfile</code> and pick model <code>dlp-gemma</code> in Settings.</p>
+
+<h3>Computers (last 24 h)</h3>
+<table><tr><th>IP</th><th>Host name</th><th>User</th><th>Requests</th><th>With sensitive data</th><th>Blocked</th><th>Destinations known</th><th>Usual sensitive / day</th></tr>
+{% for c in clients %}
+<tr><td>{{ c.client }}</td><td>{{ c.host }}</td><td>{{ c.user }}</td><td>{{ c.requests_24h }}</td><td>{{ c.sensitive_24h }}</td><td>{{ c.blocked_24h }}</td><td>{{ c.destinations }}</td><td>{{ c.baseline if c.baseline is not none else "learning" }}</td></tr>
+{% else %}<tr><td colspan="6">No traffic yet</td></tr>{% endfor %}
+</table>
+{% endblock %}

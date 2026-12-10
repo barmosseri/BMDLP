@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block body %}
+{% set st = v.stats %}
+<div class="head"><h2>User intelligence</h2>
+<span class="muted">One behaviour profile per verified user, built only from that user's own traffic.{% if st.updated %} Updated {{ st.updated | when }}.{% endif %}</span></div>
+<p class="lede">Each profile learns what is normal for one person (hours, apps, destinations, data volumes) and scores how far today's activity moves away from it. Open a user to see why their score is what it is. Every number links to the events behind it.</p>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+{% if not cfg.enabled %}<div class="warn">User behaviour analytics is turned off (<code>dual.ueba.enabled</code>), so profiles are not updated.</div>{% endif %}
+
+<div class="kpis">
+<a class="kpi" href="/users/intel"><b>{{ st.profiles }}</b><span>User profiles</span><small>{{ st.unverified }} known only by IP address</small></a>
+<a class="kpi" href="/users/intel?verified=yes"><b>{{ st.verified }}</b><span>Verified users</span></a>
+<a class="kpi" href="/users/intel?learning=yes"><b>{{ st.learning }}</b><span>Still learning</span><small>Anomalies are informational only</small></a>
+<a class="kpi{% if st.levels.high %} hot{% endif %}" href="/users/intel?level=high"><b>{{ st.levels.high or 0 }}</b><span>High risk</span></a>
+<a class="kpi{% if st.levels.critical %} hot{% endif %}" href="/users/intel?level=critical"><b>{{ st.levels.critical or 0 }}</b><span>Critical risk</span></a>
+<a class="kpi{% if st.anomalies_24h %} hot{% endif %}" href="#anomalies"><b>{{ st.anomalies_24h }}</b><span>Anomalies, last 24 hours</span></a>
+</div>
+
+<div class="two">
+<div class="chart"><h4>Users by risk level</h4>{{ v.donut if st.profiles else "" }}{% if not st.profiles %}<p class="empty">No profiles yet.</p>{% endif %}</div>
+<div class="chart"><h4>Anomalies in the last 7 days, by type</h4>{{ v.type_chart }}</div>
+</div>
+
+<h3 id="users">Users</h3>
+<form class="filters" method="get" action="/users/intel">
+<label>User<input type="text" name="q" value="{{ f.q or '' }}" placeholder="name, email or pseudonym"></label>
+<label>User ID<input type="text" name="user_id" value="{{ f.user_id or '' }}"></label>
+<label>Device<input type="text" name="device" value="{{ f.device or '' }}"></label>
+<label>IP address<input type="text" name="ip" value="{{ f.ip or '' }}"></label>
+<label>Destination<input type="text" name="destination" value="{{ f.destination or '' }}"></label>
+<label>Application<select name="app"><option value="">Any</option>{% for o in v.options.app %}<option{% if f.app == o %} selected{% endif %}>{{ o }}</option>{% endfor %}{% if f.app and f.app not in v.options.app %}<option selected>{{ f.app }}</option>{% endif %}</select></label>
+<label>Sensitive data<select name="category"><option value="">Any</option>{% for k, l in classes %}<option value="{{ k }}"{% if f.category == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+<label>Detection engine<select name="engine"><option value="">Any</option>{% for k, l in engines.items() %}<option value="{{ k }}"{% if f.engine == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+<label>Security action<select name="action"><option value="">Any</option>{% for a in actions %}<option value="{{ a }}"{% if f.action == a %} selected{% endif %}>{{ a | capitalize }}</option>{% endfor %}</select></label>
+<label>Risk level<select name="level"><option value="">Any</option>{% for l in levels %}<option value="{{ l }}"{% if f.level == l %} selected{% endif %}>{{ l | capitalize }}</option>{% endfor %}</select></label>
+<label>Identity<select name="verified"><option value="">Any</option><option value="yes"{% if f.verified == "yes" %} selected{% endif %}>Verified</option><option value="no"{% if f.verified == "no" %} selected{% endif %}>Not verified</option></select></label>
+<label>Baseline<select name="learning"><option value="">Any</option><option value="yes"{% if f.learning == "yes" %} selected{% endif %}>Still learning</option><option value="no"{% if f.learning == "no" %} selected{% endif %}>Ready</option></select></label>
+<label>Department<select name="department"><option value="">Any</option>{% for d in v.departments %}<option{% if f.department == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+<label>Sort<select name="sort">{% for k, l in sorts.items() %}<option value="{{ k }}"{% if (f.sort or "risk") == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+{% if f.atype %}<input type="hidden" name="atype" value="{{ f.atype }}">{% endif %}
+<button>Filter</button> <a href="/users/intel">Clear all</a>
+</form>
+{% if v.chips %}<div class="chips"><span class="muted">Showing:</span>{% for c in v.chips %}<a class="chip" href="{{ c.href }}" title="Remove this filter"><b>{{ c.label }}:</b> {{ c.value }} &times;</a>{% endfor %}</div>{% endif %}
+{% if v.scanned is not none %}<p class="hint">Device, IP address, destination, application, sensitive data, engine and action filters look at the {{ v.events_scanned }} most recent events held in memory and keep the users who have matching events.</p>{% endif %}
+{% if cfg.pseudonymize_lists %}<p class="hint">Names are hidden in this list (<code>dual.ueba.pseudonymize_lists</code>). They are shown when you open a profile, and every opening is audited.</p>{% endif %}
+<div class="scroll"><table>
+<tr><th>User</th><th>Identity</th><th>Department</th><th>Devices and IPs</th><th>Risk</th><th class="num">Anomalies (7 days)</th><th>Baseline</th><th>Main risk factor</th><th>Last seen</th>{% if v.scanned is not none %}<th class="num">Matching events</th>{% endif %}</tr>
+{% for r in v.rows %}<tr>
+<td><a href="/users/intel/{{ r.pseudonym | urlencode }}"><b>{{ r.name }}</b></a>{% if not r.pseudonymized and r.email and r.email != r.name %}<br><small>{{ r.email }}</small>{% endif %}{% if r.pseudonymized %}<br><small class="muted">pseudonym</small>{% endif %}</td>
+<td>{% if r.verified %}<span class="tag ok">Verified</span>{% if r.auth_method %}<br><small>{{ r.auth_method | replace("_", " ") }}</small>{% endif %}{% else %}<span class="tag bad">Not verified</span>{% endif %}</td>
+<td>{{ r.department or "" }}{% if r.title %}<br><small>{{ r.title }}</small>{% endif %}</td>
+<td class="mono"><small>{{ (r.devices or [])[:2] | join(", ") }}{% if r.devices and r.ips %}<br>{% endif %}{{ (r.ips or [])[:2] | join(", ") }}{% if (r.ips or []) | length > 2 %} +{{ r.ips | length - 2 }}{% endif %}</small></td>
+<td class="nowrap" title="Recommended response: {{ r.response }}"><b>{{ r.risk }}</b> <span class="lvl lvl-{{ r.level }}">{{ r.level }}</span><span class="meter"><i style="width:{{ [r.risk, 100] | min }}%;background:{{ level_colors[r.level] }}"></i></span></td>
+<td class="num">{{ r.anomalies_7d }}</td>
+<td>{% if r.learning %}<span class="muted">Learning</span>{% else %}Ready{% endif %}</td>
+<td><small>{{ r.top_factor or "" }}</small></td>
+<td class="mono nowrap">{{ r.last_seen | when if r.last_seen else "-" }}</td>
+{% if v.scanned is not none %}<td class="num"><a href="{{ r.matched_href }}">{{ r.matched }}</a></td>{% endif %}
+</tr>
+{% else %}<tr><td colspan="{{ 10 if v.scanned is not none else 9 }}" class="empty">{% if st.profiles %}No user matches these filters.{% else %}No user profiles yet. A profile appears once a user sends traffic through the proxy. Verified profiles need proxy authentication or a portal sign-in; see <a href="/settings#identity">Identity &amp; UEBA in Settings</a>.{% endif %}</td></tr>{% endfor %}
+</table></div>
+
+<h3 id="anomalies">Recent anomalies{% if f.atype %}: {{ labels.get(f.atype, f.atype) }} <a class="chip" href="/users/intel#anomalies" title="Remove this filter">all types &times;</a>{% endif %}</h3>
+<div class="scroll"><table>
+<tr><th>Time</th><th>User</th><th>Anomaly</th><th>Severity</th><th>Detail</th><th class="num">Risk points</th><th>Event</th></tr>
+{% for a in v.anomalies %}<tr>
+<td class="mono nowrap">{{ a.ts | when }}</td>
+<td><a href="/users/intel/{{ a.pseudonym | urlencode }}">{{ a.name }}</a></td>
+<td>{{ a.label }}</td>
+<td><span class="sev sev-{{ (a.severity or '') | upper }}">{{ a.severity or "" }}</span></td>
+<td><small>{{ a.detail }}</small></td>
+<td class="num">{% if a.points %}{{ a.points }}{% elif a.suppressed %}<small>suppressed</small>{% elif a.informational %}<small>informational</small>{% else %}0{% endif %}</td>
+<td>{% if a.event_id and a.held %}<a href="/events/{{ a.event_id }}">open</a>{% elif a.event_id %}<small class="muted">no longer in memory</small>{% endif %}</td>
+</tr>{% else %}<tr><td colspan="7" class="empty">No anomalies detected yet.</td></tr>{% endfor %}
+</table></div>
+<p class="hint">Anomalies of a profile that is still learning are shown but add no risk points. Analysts can accept a pattern as normal or suppress it for a while on the user's profile page. Profile data is kept {{ cfg.retention_days }} days.</p>
+{% endblock %}

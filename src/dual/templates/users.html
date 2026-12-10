@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>Users &amp; computers</h2>
+<p class="lede">Who's behind each client IP. The DLP tray agent reports the <b>user</b> (<code>whoami</code>) and <b>host name</b>.
+The verified setup command on the <a href="/settings">Settings</a> page installs it, and it runs as the signed-in user.
+No agent? Then the host name comes from reverse DNS and the user stays unknown.</p>
+<p class="lede">The IP is what the proxy actually sees. Names are self-reported by the computer, so they don't prove identity;
+alerts and SIEM records mark them <i>self-reported</i>. If the user on an IP changed in the last 24 hours, it's flagged.</p>
+<h3>User risk score</h3>
+<p class="hint">From the {{ held }} events held in memory. Score 0 to 100: blocks, review holds and attempts to send sensitive data to uploads or AI tools weigh most. Click a name to see its events.</p>
+<div class="two">
+<div>{% set risk_rows = up.risk.all_users[:15] %}{% set kind = "User" %}{% include "_risk_table.html" %}</div>
+<div>{% set risk_rows = up.risk.all_endpoints[:15] %}{% set kind = "Endpoint" %}{% include "_risk_table.html" %}</div>
+</div>
+<div class="two">
+<div><h3>User activity</h3><div class="chart"><h4>What people do, by decision</h4>{{ up.activity }}</div></div>
+<div><h3>Policy violations</h3><div class="chart"><h4>Which rules people trip</h4>{{ up.violations }}</div></div>
+</div>
+<h3>Known computers</h3>
+<div class="scroll"><table><tr><th>IP</th><th>Host name</th><th>User</th><th>Source</th><th>Last report</th><th class="num">Requests 24h</th><th class="num">Sensitive 24h</th><th class="num">Blocked 24h</th></tr>
+{% for r in rows %}
+<tr><td class="mono nowrap"><a href="/events?ip={{ r.ip | urlencode }}">{{ r.ip }}</a></td><td class="nowrap">{{ r.host or "-" }}</td><td>{% if r.user %}<a href="/events?user={{ r.user | urlencode }}">{{ r.user }}</a>{% else %}-{% endif %}{% if r.prev_user %} <span class="a a-review" title="Changed in the last 24 hours">was {{ r.prev_user }}</span>{% endif %}</td>
+<td class="nowrap">{% if r.source == "agent" %}agent <small>(self-reported)</small>{% else %}{{ r.source or "-" }}{% endif %}</td><td class="nowrap">{% if r.seen %}<span class="mono">{{ r.seen | when }}</span>{% else %}-{% endif %}</td>
+<td class="num">{{ r.requests_24h if r.requests_24h is not none else "" }}</td><td class="num">{{ r.sensitive_24h if r.sensitive_24h is not none else "" }}</td>
+<td class="num{% if r.blocked_24h %} bad{% endif %}">{{ r.blocked_24h if r.blocked_24h is not none else "" }}</td></tr>
+{% else %}<tr><td colspan="8" class="empty">No clients seen yet</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

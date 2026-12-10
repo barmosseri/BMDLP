@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>Review cases</h2>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+<p>Requests the policy holds for review are <b>blocked</b>, and the client gets the case id. Users can also <b>request an exception</b> from their notification. Label each case to build the feedback and evaluation set. Those labels teach the AI and feed rule health on <a href="/intelligence">AI &amp; Learning</a>.
+<a href="/cases?status=open">open</a> · <a href="/cases?status=closed">closed</a> · <a href="/cases?status=">all</a> · <a href="/feedback.jsonl">export feedback ({{ feedback }})</a></p>
+<div class="kpis">
+<a class="kpi{% if cp.open %} hot{% endif %}" href="/cases?status=open"><b>{{ cp.open }}</b><span>Pending cases</span></a>
+<a class="kpi" href="/cases?status=closed"><b>{{ cp.closed }}</b><span>Resolved</span></a>
+<div class="kpi"><b>{{ cp.median_s | duration if cp.median_s is not none else "-" }}</b><span>Median resolution time</span></div>
+</div>
+<div class="charts">
+<div class="chart"><h4>Case status</h4>{{ cp.status }}</div>
+<div class="chart"><h4>Resolution time</h4>{{ cp.resolution }}</div>
+<div class="chart"><h4>Pending cases by age</h4>{{ cp.pending }}</div>
+</div>
+<h3>{{ "Open" if status == "open" else "Closed" if status == "closed" else "All" }} cases</h3>
+<table><tr><th>Case</th><th>Destination</th><th>Reasons</th><th>Findings</th><th>Status / label</th></tr>
+{% for c in cases %}
+<tr><td>{{ c.id }}<br><a href="/events/{{ c.event_id }}">event</a>{% if c.user %} &middot; <a href="/events?user={{ c.user | urlencode }}">user events</a>{% endif %}<br><span class="a a-{{ c.action }}">{{ c.action }}</span>{% if c.kind == "exception_request" %}<br><b>exception request</b>{% endif %}</td><td>{{ c.destination }}<br><small>{% if c.user %}user <b>{{ c.user }}</b> &middot; {% endif %}{% if c.host %}host {{ c.host }} &middot; {% endif %}IP {{ c.client }}</small>{% if c.justification %}<br><i>&ldquo;{{ c.justification }}&rdquo;</i>{% endif %}</td>
+<td>{% for r in c.reasons %}<code>{{ r }}</code><br>{% endfor %}</td>
+<td>{% for f in c.findings %}{{ f.status }} {{ f.category }} {{ f.types | join(",") if f.types else "" }}<br>{% endfor %}</td>
+<td>{% if c.status == "open" %}
+<form method="post" action="/cases/{{ c.id }}/resolve"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+<select name="label" class="fit">{% for l in labels %}<option>{{ l }}</option>{% endfor %}</select>
+<input type="text" name="note" placeholder="note" class="fit"><button>Resolve</button></form>
+<form method="post" action="/cases/{{ c.id }}/exception" class="actions"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+<select name="scope" class="fit">{% for sc in scopes %}<option value="{{ sc }}">allow for {{ sc }}</option>{% endfor %}</select>
+<input type="number" name="days" value="30" min="0" max="3650" class="n" title="days (0 = no expiry)"> days
+<button>Approve exception</button></form>
+{% else %}{{ c.label }} by {{ c.analyst }}{% if c.note %}: {{ c.note }}{% endif %}{% endif %}</td></tr>
+{% else %}<tr><td colspan="5">No cases</td></tr>{% endfor %}
+</table>
+{% endblock %}

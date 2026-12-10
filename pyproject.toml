@@ -1,0 +1,68 @@
+[tool.poetry]
+name = "aidlp"
+version = "4.0.3"
+description = "AI Data Loss Prevention Proxy"
+authors = ["Fabrizio Salmi <fabrizio.salmi@gmail.com>"]
+readme = "README.md"
+packages = [{include = "src"}]
+
+[tool.poetry.dependencies]
+python = ">=3.12,<3.15"
+mitmproxy = "^12.3.1"
+flashtext = "2.7"
+presidio-analyzer = "2.2.359"
+presidio-anonymizer = "2.2.366"
+# typer 0.12.x builds boolean flags in a way click >= 8.4 rejects with
+# "Secondary flag is not valid for non-boolean flag", so the whole CLI
+# fails to construct. 0.16+ is the first line that works with modern click.
+typer = ">=0.16,<1.0"
+pyyaml = "6.0.3"
+spacy = "^3.8.2"
+prometheus-client = "0.26.0"
+python-json-logger = ">=3.1.0,<5.0.0"
+hvac = "2.4.0"
+pybreaker = "^1.3.0"
+pydantic = "^2.5.0"
+pydantic-settings = "^2.2.1"
+requests = "^2.33.0"  # Needed for CLI stats fetching
+# IAI ITC DLP: dashboard, Gemma client, encrypted settings,
+# document text extraction.
+fastapi = ">=0.115,<1.0"
+uvicorn = ">=0.30,<1.0"
+jinja2 = "^3.1.4"
+python-multipart = ">=0.0.18"
+httpx = ">=0.27,<1.0"
+cryptography = ">=43"
+itsdangerous = "^2.2.0"
+pypdf = ">=5.0"
+python-docx = "^1.1.0"
+# Content inspection: OCR of images, 7z/RAR archives, image metadata removal.
+rapidocr-onnxruntime = "^1.4"
+Pillow = ">=10.0"
+py7zr = ">=0.21"
+rarfile = ">=4.1"
+# Built-in SMTP relay: receive, MX lookup, AES-256 encrypted ZIP.
+aiosmtpd = "^1.4.6"
+dnspython = "^2.6"
+pyzipper = ">=0.3.6"
+# Custom DLP rules run with a match timeout (stdlib re has none), so an
+# admin- or AI-supplied catastrophic pattern cannot stall the proxy.
+regex = ">=2024.4.16"
+
+[tool.poetry.group.dev.dependencies]
+# pytest 7.4.4 carries PYSEC-2026-1845, fixed in 9.0.3. pytest-asyncio 0.23
+# capped pytest<9, so both move together; 1.x requires pytest>=8.4,<10.
+pytest = ">=9.0.3,<10.0"
+pytest-asyncio = "^1.4.0"
+locust = "^2.20.0"
+flake8 = "^7.3.0"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[build-system]
+# Unconstrained, the exact poetry-core used to build was whatever was
+# latest at build time, so two builds of one commit could differ.
+requires = ["poetry-core>=2.0,<3.0"]
+build-backend = "poetry.core.masonry.api"

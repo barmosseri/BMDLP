@@ -1,0 +1,54 @@
+# osv-scanner allow-list.
+#
+# IMPORTANT: every entry here is ACKNOWLEDGED, NOT FIXED. Each records a
+# vulnerability that cannot currently be removed, the reason why, and a date
+# after which the scanner starts failing again so it must be re-reviewed.
+#
+# Anything NOT listed fails CI. That is the point: a new vulnerability breaks
+# the build, while known-and-blocked ones stay tracked rather than forgotten.
+#
+# The Python entries are FIXED IN WHAT SHIPS, but still recorded in
+# poetry.lock: mitmproxy 12.3.1, the newest release, declares tornado<=6.5.10,
+# so poetry cannot lock the fixed version. The image and CI install tornado
+# 6.6.1 from the hash-pinned requirements-overrides.txt instead (mitmproxy's
+# main branch already allows <=6.6.1), and the Docker build asserts it. Drop
+# these entries and the override once a mitmproxy release allows 6.6.1.
+#
+# NOTE: osv-scanner loads this file automatically from the working directory.
+# Regenerate it from a scan run with --no-config, or the previous allow-list
+# hides the very findings you are trying to enumerate.
+#
+# Re-review by 2027-03-08. Last reviewed 2026-12-08: mitmproxy 12.3.1 is still
+# the newest release and still pins tornado<=6.5.10; OSV lists no advisories
+# for tornado 6.6.1.
+
+# ========== Python (poetry.lock) -- overridden in the image ==========
+
+# tornado (poetry.lock 6.5.10; shipped 6.6.1 via requirements-overrides.txt)
+[[IgnoredVulns]]
+id = "GHSA-pcg2-g6cj-q92c"
+ignoreUntil = 2027-03-08
+reason = "tornado 6.5.10 in poetry.lock only: mitmproxy 12.3.1 caps tornado<=6.5.10. The image and CI install the fixed tornado 6.6.1 from requirements-overrides.txt (hash-pinned; the Docker build asserts >=6.6.1). Remove when a mitmproxy release allows 6.6.1."
+
+[[IgnoredVulns]]
+id = "GHSA-pw9p-v7r6-gx4p"
+ignoreUntil = 2027-03-08
+reason = "tornado 6.5.10 in poetry.lock only: mitmproxy 12.3.1 caps tornado<=6.5.10. The image and CI install the fixed tornado 6.6.1 from requirements-overrides.txt (hash-pinned; the Docker build asserts >=6.6.1). Remove when a mitmproxy release allows 6.6.1."
+
+[[IgnoredVulns]]
+id = "GHSA-r4j5-9xpp-3985"
+ignoreUntil = 2027-03-08
+reason = "tornado 6.5.10 in poetry.lock only: mitmproxy 12.3.1 caps tornado<=6.5.10. The image and CI install the fixed tornado 6.6.1 from requirements-overrides.txt (hash-pinned; the Docker build asserts >=6.6.1). Remove when a mitmproxy release allows 6.6.1."
+
+[[IgnoredVulns]]
+id = "GHSA-5cjw-f85j-cv6r"
+ignoreUntil = 2027-03-08
+reason = "tornado 6.5.10 in poetry.lock only: mitmproxy 12.3.1 caps tornado<=6.5.10. The image and CI install the fixed tornado 6.6.1 from requirements-overrides.txt (hash-pinned; the Docker build asserts >=6.6.1). Remove when a mitmproxy release allows 6.6.1."
+
+# ========== npm (docs/package-lock.json) -- docs build only ==========
+
+# katex (docs)
+[[IgnoredVulns]]
+id = "GHSA-238p-pmpm-9mq7"
+ignoreUntil = 2027-03-08
+reason = "katex: low (CVSS 2.1), transitive dev dependency of mermaid 11 in the docs build only, never shipped. The fix (0.18) needs mermaid 12, a docs-framework major bump."

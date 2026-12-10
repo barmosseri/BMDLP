@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>DLP Pattern Configuration</h2>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+<p>Changes reach new requests right away, with no restart. They're stored encrypted in <code>data/settings.enc</code>
+and override <code>config.yaml</code>.
+{% if overridden %}<b>Dashboard edits are active.</b>{% else %}You're looking at the rules from <code>config.yaml</code>.{% endif %}
+Patterns apply in the <b>rules</b> and <b>dual_strict</b> modes (current mode: <b>{{ mode }}</b>).</p>
+<p><a href="#analytics">Detection frequency</a> &middot; <a href="#edm">EDM</a> &middot; <a href="#fingerprints">Fingerprints</a> &middot; <a href="#labels">Labels</a> &middot; <a href="#test">Test</a> · <a href="#custom">Custom patterns</a> · <a href="#actions">Category actions</a> ·
+<a href="#builtin">Built-in detectors</a> · <a href="#terms">Keyword terms</a> · <a href="#import">Import / export</a></p>
+
+<h3 id="analytics">Detection frequency</h3>
+<p class="hint">From the events held in memory. Click a bar to see the events. Accuracy and false positives come from analyst verdicts on review cases.</p>
+<div class="chart"><h4>How often each detector fires, by decision</h4>{{ pp.frequency }}</div>
+<div class="two">
+<div><h3>Pattern accuracy</h3><div class="chart"><h4>Share of detections analysts confirmed (lowest first)</h4>{{ pp.accuracy }}</div></div>
+<div><h3>False positives</h3><div class="chart"><h4>Detections analysts marked wrong</h4>{{ pp.false_positives }}</div></div>
+</div>
+
+<h3 id="edm">Exact data match (EDM) datasets</h3>
+<p>Upload a CSV of real records (customers, employees). Only salted hashes are kept, never the values. A request is flagged when it contains several fields of the same record.</p>
+<table><tr><th>Dataset</th><th>Category</th><th>Severity</th><th>Columns</th><th class="num">Records</th><th>Loaded</th><th></th></tr>
+{% for d in edm %}<tr><td><a href="/events?type=EDM_MATCH">{{ d.name }}</a></td><td>{{ d.category }}</td><td>{{ d.severity }}</td><td><small>{{ (d.columns or []) | join(", ") if d.columns is not string else d.columns }}</small></td><td class="num">{{ d.records }}</td><td class="mono nowrap">{{ d.created | when }}</td>
+<td><form method="post" action="/rules/edm/remove" class="inline"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="name" value="{{ d.name }}"><button class="danger">Remove</button></form></td></tr>
+{% else %}<tr><td colspan="7" class="empty">No EDM datasets loaded.</td></tr>{% endfor %}</table>
+<form method="post" action="/rules/edm/upload" enctype="multipart/form-data" class="actions"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+<input type="text" name="name" placeholder="Dataset name" class="fit"> <input type="file" name="file" accept=".csv,text/csv">
+<select name="category" class="fit">{% for c in categories %}<option{% if c == "PII" %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+<select name="severity" class="fit">{% for v in severities %}<option{% if v == "HIGH" %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<button>Upload CSV</button></form>
+
+<h3 id="fingerprints">Document fingerprints</h3>
+<p>Register a confidential document. Copies of it, or large excerpts, are detected in uploads and text even when reformatted.</p>
+<table><tr><th>Document</th><th>File</th><th>Category</th><th>Severity</th><th class="num">Words</th><th></th></tr>
+{% for d in fingerprints %}<tr><td><a href="/events?type=DOC_FINGERPRINT">{{ d.name }}</a></td><td><small>{{ d.filename }}</small></td><td>{{ d.category }}</td><td>{{ d.severity }}</td><td class="num">{{ d.words }}</td>
+<td><form method="post" action="/rules/fingerprint/remove" class="inline"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="name" value="{{ d.name }}"><button class="danger">Remove</button></form></td></tr>
+{% else %}<tr><td colspan="6" class="empty">No documents registered.</td></tr>{% endfor %}</table>
+<form method="post" action="/rules/fingerprint/register" enctype="multipart/form-data" class="actions"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+<input type="text" name="name" placeholder="Document name" class="fit"> <input type="file" name="file">
+<select name="category" class="fit">{% for c in categories %}<option{% if c == "INTELLECTUAL_PROPERTY" %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+<select name="severity" class="fit">{% for v in severities %}<option{% if v == "HIGH" %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<button>Register document</button></form>
+
+<h3 id="labels">Sensitivity labels</h3>
+{% if not labels_on %}<p class="muted">Labelling is off (<code>dual.labels.enabled</code>).</p>{% endif %}
+<p>Labels in use: {% for n in label_status.names %}<a href="/events?label={{ n | urlencode }}">{{ n }}</a> ({{ label_status.by_label.get(n, 0) }}){% if not loop.last %}, {% endif %}{% endfor %}.
+Auto-labelled {{ label_status.auto }}, manually labelled {{ label_status.manual }}, under-labelled {{ label_status.under_labelled }}.</p>
+<div class="two">
+<div><h4>Labelling rules</h4><table><tr><th>Label</th><th>When</th></tr>
+{% for r in label_rules %}<tr><td>{{ r.label }}</td><td><small class="mono">{% for k, v in r.items() if k != "label" %}{{ k }}: {{ v | join(", ") if v is iterable and v is not string else v }}{% if not loop.last %}; {% endif %}{% endfor %}</small></td></tr>
+{% else %}<tr><td colspan="2" class="empty">No rules.</td></tr>{% endfor %}</table></div>
+<div><h4>What each label may go to</h4><table><tr><th>Label</th><th>Destination type and action</th></tr>
+{% for lbl, rules_ in label_policy.items() %}<tr><td>{{ lbl }}</td><td><small>{% for cat, act in rules_.items() %}{{ cat | replace("_", " ") }}: <b>{{ act }}</b>{% if not loop.last %}, {% endif %}{% endfor %}</small></td></tr>
+{% else %}<tr><td colspan="2" class="empty">No label policy.</td></tr>{% endfor %}</table></div>
+</div>
+<p class="hint">Rules and policy come from <code>config.yaml</code> (<code>dual.labels</code>) unless changed through the admin API.</p>
+
+<h3 id="test">Test text</h3>
+<form method="post" action="/rules/test#test">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<textarea name="text" rows="4" class="wide" placeholder="Paste some text to see what the current patterns catch, e.g. my ID is 039337423">{{ test_text }}</textarea>
+<p><button>Test</button> <small>Dry run. Nothing gets recorded and Gemma isn't called.</small></p>
+</form>
+{% if test %}
+<p>Decision: <b class="a a-{{ test.action }}">{{ test.action|upper }}</b> <small>{{ test.reasons|join(", ") }}</small></p>
+{% if test.error %}<div class="warn">{{ test.error }}</div>{% endif %}
+{% if test.findings %}
+<table><tr><th>Pattern</th><th>Matched</th><th>Category</th><th>Severity</th><th>Action</th><th>Source</th></tr>
+{% for f in test.findings %}<tr><td>{{ f.rule }}</td><td><code>{{ f.value }}</code></td><td>{{ f.category }}</td><td>{{ f.severity }}</td><td>{{ f.action }}</td><td>{{ f.source }}</td></tr>{% endfor %}
+</table>{% else %}<p>No findings.</p>{% endif %}
+{% if test.masked is not none %}<p>Forwarded as:</p><pre>{{ test.masked }}</pre>{% endif %}
+{% endif %}
+
+<h3 id="custom">Custom patterns ({{ rules|length }})</h3>
+<table><tr><th>#</th><th>Name</th><th>Pattern (regex)</th><th>Category</th><th>Severity</th><th>Validator</th><th>Action</th><th></th></tr>
+{% for r in rules %}<tr>
+<td>{{ loop.index0 }}</td><td>{{ r.name }}</td><td><code class="break">{{ r.pattern }}</code>{% if r.ignore_case %} <small>(ignore case)</small>{% endif %}{% if r.group %} <small>(group {{ r.group }})</small>{% endif %}</td>
+<td>{{ r.category or "CUSTOM" }}</td><td>{{ r.severity or "HIGH" }}</td><td>{{ r.validator or "" }}</td>
+<td>{% if pattern_actions.get(r.name) %}<b>{{ pattern_actions[r.name] }}</b>{% else %}<small>{{ actions.get(r.category or "CUSTOM", "block") }} (category)</small>{% endif %}</td>
+<td class="row-actions"><a href="/rules?edit={{ loop.index0 }}#edit">Edit</a>
+<form method="post" action="/rules/delete" class="inline"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="idx" value="{{ loop.index0 }}"><button class="danger">Delete</button></form></td>
+</tr>{% endfor %}
+</table>
+
+<h3 id="edit">{% if edit_rule %}Edit pattern #{{ edit_idx }}{% else %}Add pattern{% endif %}</h3>
+{% set r = edit_rule or {} %}
+<form method="post" action="/rules/save">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<input type="hidden" name="idx" value="{% if edit_rule %}{{ edit_idx }}{% endif %}">
+<label>Name <input type="text" name="name" value="{{ r.name or '' }}" placeholder="EMPLOYEE_NUMBER" required></label>
+<label>Pattern (Python regex) <input type="text" name="pattern" value="{{ r.pattern or '' }}" placeholder="\bEMP-\d{6}\b" class="wide" required></label>
+<label>Category <select name="category">{% for c in categories %}<option {% if c == (r.category or 'CUSTOM') %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+<label>Severity <select name="severity">{% for v in severities %}<option {% if v == (r.severity or 'HIGH') %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<small>Anything below {{ min_severity }} is only logged.</small></label>
+<label>Validator <select name="validator"><option value="">none</option>{% for v in validators %}<option {% if v == r.validator %}selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+<small>The match must also pass this check (e.g. israeli_id check digit, luhn for cards).</small></label>
+<label>Action <select name="action"><option value="">category default</option>{% for a in all_actions %}<option {% if r.name and pattern_actions.get(r.name) == a %}selected{% endif %}>{{ a }}</option>{% endfor %}</select>
+<small>Overrides the category action for this pattern only (e.g. block credit cards while other FINANCIAL data is masked).</small></label>
+<label>Capture group <input type="number" name="group" min="0" max="20" value="{{ r.group or 0 }}" class="n">
+<small>0 masks the whole match. 1 masks only the first (...) group.</small></label>
+<label>Confidence <input type="number" name="confidence" min="0" max="1" step="0.05" value="{{ r.confidence or 0.9 }}" class="n"></label>
+<label><input type="checkbox" name="ignore_case" {% if r.ignore_case %}checked{% endif %}> Ignore case</label>
+<button>{% if edit_rule %}Save changes{% else %}Add pattern{% endif %}</button>{% if edit_rule %} <a href="/rules#custom">Cancel</a>{% endif %}
+</form>
+
+<h3 id="actions">Category actions</h3>
+<form method="post" action="/rules/actions">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<table><tr><th>Category</th><th>Action when detected</th></tr>
+{% for c in categories %}<tr><td>{{ c }}</td><td><select name="action_{{ c }}" class="fit">{% for a in all_actions %}<option {% if a == actions.get(c, "block") %}selected{% endif %}>{{ a }}</option>{% endfor %}</select></td></tr>{% endfor %}
+</table>
+<p><button>Save actions</button> <small>allow = log only &middot; warn = forward, alert and notify the user · mask = redact and forward · review = hold and open a case · block = reject</small></p>
+</form>
+
+<h3 id="pattern-actions">Per-pattern actions</h3>
+<form method="post" action="/rules/pattern-actions">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<textarea name="data" rows="6" class="wide" placeholder="CREDIT_CARD=block">{% for k, v in pattern_actions.items() %}{{ k }}={{ v }}
+{% endfor %}</textarea>
+<p><button>Save per-pattern actions</button> <small>One <code>NAME=action</code> per line. Works for custom and built-in names (e.g. <code>CREDIT_CARD=block</code>) and overrides the category action. If a request has several findings, the strictest action wins.</small></p>
+</form>
+
+<h3 id="builtin">Built-in detectors</h3>
+<form method="post" action="/rules/builtins">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<table><tr><th>On</th><th>Name</th><th>Category</th><th>Severity</th><th>Validator</th><th>Pattern</th></tr>
+{% for b in builtins %}<tr><td><input type="checkbox" name="enabled" value="{{ b.name }}" {% if b.enabled %}checked{% endif %}></td>
+<td>{{ b.name }}</td><td>{{ b.category }}</td><td>{{ b.severity }}</td><td>{{ b.validator }}</td><td><code class="break">{{ b.pattern[:140] }}{% if b.pattern|length > 140 %}…{% endif %}</code></td></tr>{% endfor %}
+</table>
+<p><button>Save detectors</button></p>
+</form>
+
+<h3 id="terms">Keyword terms</h3>
+{% if terms_path %}
+<form method="post" action="/rules/terms">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<textarea name="terms" rows="6" class="wide" placeholder="One confidential word or phrase per line">{{ terms }}</textarea>
+<p><button>Save terms</button> <small>Saved to <code>{{ terms_path }}</code>. The previous copy is kept as a backup.</small></p>
+</form>
+{% else %}<p>Terms come from an external secrets provider, so you can't edit them here.</p>{% endif %}
+
+<h3 id="import">Import / export</h3>
+<p><a href="/rules/export.json">Download patterns as JSON</a></p>
+<form method="post" action="/rules/import">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<textarea name="data" rows="6" class="wide" placeholder='{"patterns": [{"name": "Employee ID", "pattern": "\\bEMP-\\d{6}\\b", "severity": "high", "category": "PII"}]}'></textarea>
+<label><input type="checkbox" name="replace_all"> Replace all custom patterns (otherwise new ones are appended)</label>
+<p><button>Import</button> <small>Also applies <code>category_actions</code> and <code>pattern_actions</code> when they're present. Takes this page's export or the original inline-dlp-proxy <code>rules/dlp_patterns.json</code>.</small></p>
+</form>
+<form method="post" action="/rules/reset"><input type="hidden" name="csrf" value="{{ session.csrf }}">
+<p><button>Revert to config.yaml</button> <small>Discards dashboard edits to patterns, actions and detectors.</small></p></form>
+{% endblock %}

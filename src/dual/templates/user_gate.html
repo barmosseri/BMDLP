@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block body %}
+<p><a href="/users/intel">&larr; User intelligence</a></p>
+{% if missing %}
+<h2>Profile not found</h2>
+<p>There is no behaviour profile with this name. It may have been deleted, or removed after the retention period because the user was inactive.</p>
+<p><a href="/users/intel">Back to all users</a></p>
+{% else %}
+<h2>Why are you opening this profile?</h2>
+<p class="lede">Profile <code>{{ pid }}</code> holds personal behaviour data. Your organisation requires a reason before it is shown. The reason, your account and your IP address are written to the audit log.</p>
+{% if asked %}<div class="warn">Choose a reason, or describe it in the note (at least 3 characters).</div>{% endif %}
+<form method="get" action="/users/intel/{{ pid | urlencode }}">
+<label>Reason <select name="reason" class="fit">{% for k, l in reasons.items() %}<option value="{{ k }}"{% if f.reason == k %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+<label>Note, case or ticket number <input type="text" name="note" value="{{ f.note or '' }}" maxlength="300" placeholder="Required for Other reason"></label>
+<button>Open the profile</button>
+</form>
+<p class="hint">The reason applies to this visit only and is carried in the page address while you work on the profile.</p>
+{% endif %}
+{% endblock %}

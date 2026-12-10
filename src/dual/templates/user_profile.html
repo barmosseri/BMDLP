@@ -1,0 +1,210 @@
+{% extends "base.html" %}
+{% macro keep() %}<input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="reason" value="{{ reason }}"><input type="hidden" name="note" value="{{ note }}">{% endmacro %}
+{% block body %}
+{% set lv = risk.level or "low" %}
+<p><a href="/users/intel">&larr; User intelligence</a></p>
+<div class="head"><h2>{{ p.display or ident.whoami or p.key }}</h2>
+<span class="lvl lvl-{{ lv }}">{{ lv }} risk</span>
+{% if p.verified %}<span class="tag ok">Verified identity</span>{% else %}<span class="tag bad">Not verified</span>{% endif %}
+<span class="muted">Profile <code>{{ pid }}</code>. Opened for: {{ why or "no reason required" }}. This visit is audited.</span></div>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+{% if not p.verified %}<div class="warn"><b>This profile is not tied to a verified person.</b> It is keyed by the IP address {{ p.key.split(":", 1)[-1] }}, so it may mix the activity of several people who used that computer. Turn on proxy authentication or the portal sign-in to attribute activity to individuals.</div>{% endif %}
+<p class="jump">
+<a href="#identity">Identity</a> &middot; <a href="#risk">Risk</a> &middot; <a href="#baseline">Baseline</a> &middot; <a href="#history">Activity</a> &middot;
+<a href="#anomalies">Anomalies</a> &middot; <a href="#genai">GenAI</a> &middot; <a href="#sensitive">Sensitive data</a> &middot; <a href="#transfers">Transfers</a> &middot;
+<a href="#drift">Behaviour change</a> &middot; <a href="#review">AI review</a> &middot; <a href="#events">Events</a> &middot; <a href="#actions">Actions</a>
+</p>
+
+<div class="kpis">
+<a class="kpi{% if lv in ('high', 'critical') %} hot{% endif %}" href="#risk"><b>{{ risk.score or 0 }}</b><span>Risk score</span><small>{{ lv | capitalize }}</small></a>
+<a class="kpi" href="#anomalies"><b>{{ p.row.anomalies_7d }}</b><span>Anomalies (7 days)</span></a>
+<a class="kpi" href="{{ events_href }}"><b>{{ p.events }}</b><span>Requests seen</span><small>since {{ p.first_seen | when }}</small></a>
+<a class="kpi" href="#baseline"><b>{{ "Learning" if p.learning.learning else "Ready" }}</b><span>Baseline</span><small>{{ p.learning.active_days }} active days</small></a>
+<a class="kpi" href="#sensitive"><b>{{ p.sensitive_classes | sum(attribute="count") }}</b><span>Sensitive data seen</span></a>
+<a class="kpi" href="#genai"><b>{{ p.genai | sum(attribute="prompts") }}</b><span>GenAI prompts</span></a>
+</div>
+
+<h3 id="identity">Verified identity</h3>
+<div class="two">
+<table class="kv">
+<tr><th>Signed in as</th><td>{{ ident.whoami or ident.username or "-" }}{% if ident.display_name %} <small>({{ ident.display_name }})</small>{% endif %}</td></tr>
+<tr><th>User name</th><td>{{ ident.username or "-" }}</td></tr>
+<tr><th>User ID</th><td class="mono">{% if ident.user_id %}<a href="/events?user_id={{ ident.user_id | urlencode }}">{{ ident.user_id }}</a>{% else %}-{% endif %}</td></tr>
+<tr><th>Email</th><td>{{ ident.email or "-" }}</td></tr>
+<tr><th>Domain</th><td>{{ ident.domain or "-" }}</td></tr>
+<tr><th>Department</th><td>{% if ident.department %}<a href="/users/intel?department={{ ident.department | urlencode }}">{{ ident.department }}</a>{% else %}-{% endif %}</td></tr>
+<tr><th>Title</th><td>{{ ident.title or "-" }}</td></tr>
+<tr><th>Groups</th><td>{% for g in groups %}<span class="tag">{{ g }}</span>{% else %}-{% endfor %}{% if more_groups %} <small>and {{ more_groups }} more</small>{% endif %}</td></tr>
+</table>
+<table class="kv">
+<tr><th>Identity</th><td>{% if p.verified %}<span class="ok">Verified</span> by the proxy{% else %}<span class="bad">Not verified</span>{% endif %}</td></tr>
+<tr><th>Sign-in methods</th><td>{% for a in p.auth_methods %}<span class="tag">{{ a.name | replace("_", " ") }}</span>{% else %}-{% endfor %}</td></tr>
+<tr><th>Devices</th><td class="mono">{% for d in p.devices[:8] %}<a href="/events?user_key={{ pid | urlencode }}&amp;device={{ d.name | urlencode }}">{{ d.name }}</a> <small>{{ d.last | when }}</small><br>{% else %}-{% endfor %}</td></tr>
+<tr><th>IP addresses</th><td class="mono">{% for d in p.ips[:8] %}<a href="/events?user_key={{ pid | urlencode }}&amp;ip={{ d.name | urlencode }}">{{ d.name }}</a> <small>{{ d.last | when }}</small><br>{% else %}-{% endfor %}</td></tr>
+<tr><th>Active sessions</th><td>{% for x in sessions %}{{ "Portal" if x.kind == "portal" else "Proxy login" }} from <span class="mono">{{ x.ip }}</span>{% if x.expires %}, until {{ x.expires | when }}{% endif %}{% if x.connections %}, {{ x.connections }} connections{% endif %}<br>{% else %}None right now{% endfor %}</td></tr>
+<tr><th>First seen</th><td class="mono">{{ p.first_seen | when }}</td></tr>
+<tr><th>Last seen</th><td class="mono">{{ p.last_seen | when }}</td></tr>
+</table>
+</div>
+
+<h3 id="risk">Risk score</h3>
+<div class="two">
+<div class="chart"><h4>Current risk</h4><div class="gauge">{{ rc.gauge }}</div>
+<p>{{ risk.explanation }}</p>
+{% if risk.response %}<p><b>Recommended response:</b> <span class="tag">{{ risk.response }}</span> <small class="hint">Low 0-29 allow &amp; monitor · Medium 30-49 enhanced monitoring · High 50-74 alert &amp; review · Critical 75-100 security investigation. Guidance only: blocking follows the DLP policy, not the risk score alone.</small></p>{% endif %}
+<p class="hint">The score adds up the risk points of the last {{ cfg.risk_window_days }} days; older points fade out. Points from a profile that is still learning are not counted.</p></div>
+<div class="chart"><h4>Risk points by component</h4>{{ rc.components }}</div>
+</div>
+<div class="chart wide"><h4>Risk score over time</h4>{{ rc.history }}</div>
+<h4 id="factors">Why this score</h4>
+<div class="scroll"><table>
+<tr><th>Factor</th><th>Component</th><th class="num">Points</th><th class="num">Times</th><th>Detail</th><th>Last</th><th>Events</th></tr>
+{% for fac in risk.factors or [] %}<tr>
+<td>{{ fac.label }}</td><td>{{ fac.component_label }}</td><td class="num"><b>{{ fac.points }}</b></td><td class="num">{{ fac.count }}</td>
+<td><small>{{ fac.detail }}</small></td><td class="mono nowrap">{{ fac.last | when if fac.last else "" }}</td>
+<td>{% for i in fac.held %}<a href="/events/{{ i }}">{{ loop.index }}</a> {% endfor %}{% if fac.gone %}<small class="muted">{{ fac.gone }} no longer in memory</small>{% endif %}</td>
+</tr>{% else %}<tr><td colspan="7" class="empty">Nothing adds to this user's risk right now.</td></tr>{% endfor %}
+</table></div>
+
+<h3 id="baseline">Behavioural baseline</h3>
+{% set lp = p.learning %}
+{% if lp.learning %}<div class="warn"><b>Still learning: {{ lp.percent }}%.</b> {{ lp.active_days }} of {{ lp.min_days }} active days and {{ lp.events }} of {{ lp.min_events }} requests. Until then anomalies are shown for information and add no risk points, to avoid false alarms.</div>{% endif %}
+<p>Usual working hours: <b>{{ bl.text }}</b>. Baseline built from {{ bl.days }} day{{ "" if bl.days == 1 else "s" }} of activity.</p>
+<div class="two">
+<div class="chart"><h4>Usual activity by weekday and hour</h4>{{ bl.heat }}<p class="hint">Darker cells are hours this user is usually active. The outlined cell is now.</p></div>
+<div><h4>Today compared with the usual day</h4>
+<div class="scroll"><table>
+<tr><th>Measure</th><th class="num">Usual (median)</th><th class="num">Spread (MAD)</th><th class="num">Today</th><th class="num">Deviation (z)</th></tr>
+{% for m in bl.metrics %}<tr><td>{{ m.name }}</td><td class="num">{{ m.median }}</td><td class="num">{{ m.mad }}</td><td class="num">{{ m.today }}</td>
+<td class="num{% if m.hot %} z{% endif %}">{{ "%.1f" | format(m.z) if m.z is not none else "-" }}</td></tr>{% endfor %}
+</table></div>
+<p class="hint">Deviations of {{ cfg.anomaly_threshold }} or more (in red) count as anomalies. Blocked or highly unusual activity is not learned as normal, so the baseline cannot be trained to accept exfiltration.</p></div>
+</div>
+<div class="charts">
+<div class="chart"><h4>Usual apps</h4>{{ bl.apps }}</div>
+<div class="chart"><h4>Usual destinations</h4>{{ bl.destinations }}</div>
+<div class="chart"><h4>Usual app types</h4>{{ bl.categories }}</div>
+<div class="chart"><h4>Usual activities</h4>{{ bl.activities }}</div>
+<div class="chart"><h4>Usual sensitive data</h4>{{ bl.classes }}</div>
+</div>
+
+<h3 id="history">Historical activity, last 30 days</h3>
+<p class="muted">Click a day to open this user's events of that day. {{ daily.days }} active day{{ "" if daily.days == 1 else "s" }} in this period.</p>
+<div class="chart wide"><h4>Requests per day</h4>{{ daily.requests }}</div>
+<div class="two">
+<div class="chart"><h4>Data sent and received</h4>{{ daily.volume }}</div>
+<div class="chart"><h4>Uploads and downloads</h4>{{ daily.transfers }}</div>
+<div class="chart"><h4>Events with sensitive data</h4>{{ daily.sensitive }}</div>
+<div class="chart"><h4>Blocked requests</h4>{{ daily.blocks }}</div>
+<div class="chart"><h4>GenAI prompts</h4>{{ daily.genai }}</div>
+</div>
+
+<h3 id="anomalies">Detected anomalies</h3>
+<h4 id="actions">By type, with analyst actions</h4>
+<div class="scroll"><table>
+<tr><th>Anomaly</th><th class="num">Seen</th><th class="num">With points</th><th>Last</th><th>State</th><th>Actions</th></tr>
+{% for t in types %}<tr>
+<td>{{ t.label }}</td><td class="num">{{ t.count }}</td><td class="num">{{ t.scored }}</td><td class="mono nowrap">{{ t.last | when }}</td>
+<td>{% if t.suppressed %}Suppressed until {{ t.suppressed.until | when }}{% if t.suppressed.by %} by {{ t.suppressed.by }}{% endif %}{% elif t.accepted %}{{ t.accepted }} accepted as normal{% else %}Active{% endif %}</td>
+<td class="row-actions">
+<form method="post" action="/users/intel/{{ pid | urlencode }}/accept">{{ keep() }}<input type="hidden" name="type" value="{{ t.type }}"><button class="quiet" title="Remove its risk points and learn it into the baseline">Accept as normal</button></form>
+{% if t.suppressed %}<form method="post" action="/users/intel/{{ pid | urlencode }}/unsuppress">{{ keep() }}<input type="hidden" name="type" value="{{ t.type }}"><button class="quiet">Remove suppression</button></form>
+{% else %}<form method="post" action="/users/intel/{{ pid | urlencode }}/suppress">{{ keep() }}<input type="hidden" name="type" value="{{ t.type }}"><input type="hidden" name="days" value="7"><button class="quiet">Suppress 7 days</button></form>
+<form method="post" action="/users/intel/{{ pid | urlencode }}/suppress">{{ keep() }}<input type="hidden" name="type" value="{{ t.type }}"><input type="hidden" name="days" value="30"><button class="quiet">Suppress 30 days</button></form>{% endif %}
+</td></tr>{% else %}<tr><td colspan="6" class="empty">No anomalies for this user.</td></tr>{% endfor %}
+</table></div>
+{% if p.suppressions %}<p class="hint">Suppressions: {% for x in p.suppressions %}{{ type_label(x.type) }} {{ "until" if x.active else "ended" }} {{ x.until | when }}{% if x.by %} ({{ x.by }}{% if x.reason %}: {{ x.reason }}{% endif %}){% endif %}{% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+<h4>Newest first</h4>
+<div class="scroll"><table>
+<tr><th>Time</th><th>Anomaly</th><th>Severity</th><th>Detail</th><th class="num">Points</th><th>Event</th></tr>
+{% for a in anomalies %}<tr>
+<td class="mono nowrap">{{ a.ts | when }}</td><td>{{ a.label }}</td><td><span class="sev sev-{{ (a.severity or '') | upper }}">{{ a.severity or "" }}</span></td>
+<td><small>{{ a.detail }}</small></td>
+<td class="num">{% if a.accepted %}<small>accepted</small>{% elif a.suppressed %}<small>suppressed</small>{% elif a.informational %}<small>informational</small>{% else %}{{ a.points }}{% endif %}</td>
+<td>{% if a.event_id and a.held %}<a href="/events/{{ a.event_id }}">open</a>{% elif a.event_id %}<small class="muted">no longer in memory</small>{% endif %}</td>
+</tr>{% else %}<tr><td colspan="6" class="empty">No anomalies detected for this user.</td></tr>{% endfor %}
+</table></div>
+
+<h3 id="genai">GenAI usage</h3>
+<div class="two">
+<div class="chart"><h4>Prompts per app</h4>{{ genai_chart }}</div>
+<div class="scroll"><table>
+<tr><th>App</th><th class="num">Requests</th><th class="num">Prompts</th><th class="num">With sensitive data</th><th>Last used</th></tr>
+{% for g in p.genai %}<tr><td><a href="/events?user_key={{ pid | urlencode }}&amp;app={{ g.app | urlencode }}">{{ g.app }}</a></td><td class="num">{{ g.requests }}</td><td class="num">{{ g.prompts }}</td>
+<td class="num">{% if g.sensitive %}<a class="bad" href="/events?user_key={{ pid | urlencode }}&amp;app={{ g.app | urlencode }}&amp;sensitive=yes">{{ g.sensitive }}</a>{% else %}0{% endif %}</td><td class="mono nowrap">{{ g.last | when if g.last else "" }}</td></tr>
+{% else %}<tr><td colspan="5" class="empty">No GenAI use seen for this user.</td></tr>{% endfor %}
+</table></div>
+</div>
+
+<h3 id="sensitive">Sensitive data access</h3>
+<div class="two">
+<div class="chart"><h4>Sensitive data handled, by class</h4>{{ sens_chart }}</div>
+<div class="scroll"><table>
+<tr><th>Data class</th><th class="num">Total</th><th class="num">Today</th><th>First</th><th>Last</th></tr>
+{% for c in p.sensitive_classes %}<tr><td><a href="/events?user_key={{ pid | urlencode }}&amp;category={{ c.class | urlencode }}">{{ c.label }}</a></td><td class="num">{{ c.count }}</td><td class="num">{{ c.today }}</td>
+<td class="mono nowrap">{{ c.first | when if c.first else "" }}</td><td class="mono nowrap">{{ c.last | when if c.last else "" }}</td></tr>
+{% else %}<tr><td colspan="5" class="empty">No sensitive data seen for this user.</td></tr>{% endfor %}
+</table></div>
+</div>
+
+<h3 id="transfers">Data transfer patterns</h3>
+<div class="two">
+<div class="chart"><h4>Data sent per destination</h4>{{ xfer_chart }}<p class="hint">Red bars are external destinations.</p></div>
+<div class="scroll"><table>
+<tr><th>Destination</th><th class="num">Sent</th><th class="num">Received</th><th class="num">Uploads</th><th class="num">Downloads</th><th>Last</th></tr>
+{% for t in p.transfers[:20] %}<tr><td class="dest"><a href="/events?user_key={{ pid | urlencode }}&amp;destination={{ t.destination | urlencode }}">{{ t.destination }}</a>{% if t.external %} <small class="bad">external</small>{% endif %}{% if t.app %}<br><small>{{ t.app }}</small>{% endif %}</td>
+<td class="num">{{ t.bytes_out | bytes }}</td><td class="num">{{ t.bytes_in | bytes }}</td><td class="num">{{ t.uploads }}</td><td class="num">{{ t.downloads }}</td><td class="mono nowrap">{{ t.last | when if t.last else "" }}</td></tr>
+{% else %}<tr><td colspan="6" class="empty">No transfers seen for this user.</td></tr>{% endfor %}
+</table></div>
+</div>
+
+<h3 id="drift">Behaviour change</h3>
+{% set d = p.drift or {} %}
+{% if d.distance is none %}<p class="muted">{{ d.changed or "Not enough history yet to compare the last 7 days with the baseline." }}</p>
+{% else %}
+<div class="{{ 'card hot' if d.drifted else 'card' }}">
+<p><b>{% if d.drifted %}This user's behaviour has changed.{% else %}No significant change.{% endif %}</b> Distance {{ "%.2f" | format(d.distance) }} against a threshold of {{ "%.2f" | format(d.threshold) }} (0 means the same mix as usual, 1 means completely different). {{ d.changed }}</p>
+<table class="kv">{% for k, l in {"cats": "App types", "acts": "Activities", "apps": "Apps", "hours": "Hours of the day"}.items() %}
+<tr><th>{{ l }}</th><td>{{ "%.2f" | format(d.dimensions[k]) if d.dimensions[k] is defined else "-" }}<span class="meter"><i style="width:{{ ((d.dimensions[k] or 0) * 100) | round | int }}%;background:{{ '#c8102e' if (d.dimensions[k] or 0) >= d.threshold else '#121212' }}"></i></span></td></tr>{% endfor %}</table>
+<p class="hint">Compares the last 7 days ({{ d.recent_events }} requests) with the rest of the baseline ({{ d.baseline_events }} requests). A lasting change, such as a new role, can be accepted by resetting the baseline below.</p>
+</div>{% endif %}
+
+<h3 id="review">AI review</h3>
+{% set ar = p.ai_review %}
+{% if ar %}<div class="card">
+<h4>Reviewed {{ ar.ts | when if ar.ts else "" }}{% if ar.confidence is defined and ar.confidence is not none %}, confidence {{ ar.confidence }}{% endif %}</h4>
+<p>{{ ar.summary }}</p>
+{% if ar.concerns %}<ul>{% for c in ar.concerns %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+{% if ar.recommended_action %}<p><b>Recommended:</b> {{ ar.recommended_action }}</p>{% endif %}
+</div>{% else %}<p class="muted">No AI review yet.</p>{% endif %}
+{% if cfg.ai_review %}<form method="post" action="/users/intel/{{ pid | urlencode }}/review">{{ keep() }}<button class="quiet">Ask the AI for a review</button> <small>Only counts, app and destination names are sent to the AI engine, never content.</small></form>
+{% else %}<p class="hint">AI reviews are turned off (<code>dual.ueba.ai_review</code>).</p>{% endif %}
+
+<h3 id="events">Recent events</h3>
+<p><a href="{{ events_href }}">All events of this user</a></p>
+<div class="scroll"><table>
+<tr><th>Time</th><th>Action</th><th>Destination</th><th>App</th><th>Activity</th><th>Summary</th></tr>
+{% for r in (p.recent_events or [])[:25] %}<tr>
+<td class="mono nowrap">{% if r.held %}<a href="/events/{{ r.id }}">{{ r.ts | when }}</a>{% else %}{{ r.ts | when }}{% endif %}</td>
+<td><span class="a a-{{ r.action }}">{{ r.action }}</span></td><td class="dest">{{ r.destination or "" }}</td><td>{{ r.app or "" }}</td><td>{{ (r.activity or "") | replace("_", " ") }}</td><td><small>{{ r.summary or "" }}</small></td>
+</tr>{% else %}<tr><td colspan="6" class="empty">No events recorded yet.</td></tr>{% endfor %}
+</table></div>
+
+<h3>Profile maintenance</h3>
+<div class="two">
+<form method="post" action="/users/intel/{{ pid | urlencode }}/reset" class="card">{{ keep() }}
+<h4>Reset the baseline</h4>
+<p>Forget what is normal for this user and learn again, for example after a change of role. Risk history and anomalies are kept.</p>
+<label>Reason <input type="text" name="why" required minlength="3" maxlength="300"></label>
+<label><input type="checkbox" name="confirm" value="yes" required> I want to reset this baseline</label>
+<button class="quiet">Reset baseline</button></form>
+<form method="post" action="/users/intel/{{ pid | urlencode }}/delete" class="card hot">{{ keep() }}
+<h4>Delete the profile</h4>
+<p>Erase everything stored about this user's behaviour, for example on a data subject request. Events already logged are not affected.</p>
+<label>Reason <input type="text" name="why" required minlength="3" maxlength="300"></label>
+<label><input type="checkbox" name="confirm" value="yes" required> I want to delete this profile permanently</label>
+<button class="danger">Delete profile</button></form>
+</div>
+
+<p class="hint">Profile data is kept for {{ cfg.retention_days }} days. Only counts, names of apps and destinations are stored, never content. Opening this page and every action on it are written to the audit log.</p>
+{% endblock %}

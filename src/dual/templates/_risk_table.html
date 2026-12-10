@@ -1,0 +1,4 @@
+{% if risk_rows %}<table><tr><th>{{ kind }}</th><th class="num">Risk</th><th class="num">Incidents</th><th class="num">Blocked</th><th class="num">Sensitive uploads</th><th class="num">To GenAI</th><th>Data</th></tr>
+{% for u in risk_rows %}<tr><td><a href="{{ u.href }}">{{ u.key }}</a>{% if kind == "Endpoint" and (u.user or u.host) %}<br><small>{{ u.user or u.host }}</small>{% endif %}</td>
+<td class="num"><span class="score {{ 'hi' if u.score >= 60 else 'mid' if u.score >= 25 else 'lo' }}">{{ u.score }}</span></td><td class="num">{{ u.incidents }}</td><td class="num">{{ u.blocked }}</td><td class="num">{{ u.uploads }}</td><td class="num">{{ u.genai }}</td><td><small>{{ u.classes | join(", ") }}</small></td></tr>{% endfor %}</table>
+{% else %}<p class="empty">No {{ kind | lower }}s with policy incidents in this period.</p>{% endif %}

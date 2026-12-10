@@ -1,0 +1,9 @@
+<div class="scroll"><table><tr><th>Time</th><th>User / host / IP</th><th>Destination</th><th>Detection</th><th>Action</th><th class="num">ms</th></tr>
+{% for e in events %}{% set ip = (e.client or "") | replace("::ffff:", "") %}
+<tr><td class="mono nowrap"><a href="/events/{{ e.id }}">{{ e.ts | when }}</a><br><small>{{ e.direction }}{% if e.channel and e.channel != "web" %}, {{ e.channel }}{% endif %}</small></td>
+<td>{% if e.user %}<a href="/events?user={{ e.user | urlencode }}"><b>{{ e.user }}</b></a><br>{% endif %}{% if e.host %}{{ e.host }}<br>{% endif %}{% if ip %}<a class="mono" href="/events?ip={{ ip | urlencode }}"><small>{{ e.client }}</small></a>{% endif %}</td>
+<td class="dest">{% if e.app %}<a href="/events?app={{ e.app | urlencode }}"><b>{{ e.app }}</b></a><br>{% endif %}<a href="/events?destination={{ (e.destination or '') | urlencode }}">{{ e.destination }}</a>{% if e.activity %}<br><small>{{ e.activity }}</small>{% endif %}</td>
+<td class="reasons"><b>{{ e | describe }}</b>{% for f in (e.findings or [])[:3] %}{% for t in (f.types or [])[:2] %} <a href="/events?type={{ t | urlencode }}"><small>{{ t }}</small></a>{% endfor %}{% endfor %}{% for r in (e.reasons or [])[:2] %}<span>{{ r | softbreak }}</span>{% endfor %}{% if (e.reasons or [])|length > 2 %}<small>+{{ e.reasons|length - 2 }} more</small>{% endif %}</td>
+<td><a href="/events?action={{ e.action }}" class="a a-{{ e.action }}">{{ action_names.get(e.action, e.action) }}</a>{% if e.enforced == false and e.action != "allow" %} <small>(monitor)</small>{% endif %}</td><td class="num">{{ e.latency_ms }}</td></tr>
+{% else %}<tr><td colspan="6" class="empty">No events{% if chip_list %} match these filters{% endif %}</td></tr>{% endfor %}
+</table></div>

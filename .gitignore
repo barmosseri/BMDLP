@@ -1,0 +1,70 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Environments
+venv/
+env/
+.venv/
+.venv*/
+.env
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs and PID
+*.log
+*.pid
+proxy.log
+proxy_load*.log
+proxy_verify.log
+proxy_obs.log
+
+# Project specific
+# Runtime snapshot written before each `aidlp add-term`.
+terms.txt.bak
+# CI scratch: licence inventory and the pinned scanner binary.
+licenses-python.csv
+licenses-npm.csv
+osv-scanner
+stats.json
+*.cast
+commits.txt
+
+# IDEs and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Node.js / Documentation
+node_modules/
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+
+.pytest_cache/
+
+# Dual DLP runtime state: encrypted settings, events and their key (settings.key)
+/data/
+*.key

@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block body %}
+{% set r = ov.range %}
+<div class="head"><h2>Overview</h2>
+<span class="live{% if not ov.total and not stats.counters %} off{% endif %}"><i></i>Live monitoring</span>
+<span class="muted">Refreshes every 10 seconds. Up {{ stats.uptime_s | duration }}. <a href="/cases">{{ open_cases }} open case{{ "" if open_cases == 1 else "s" }}</a>.</span></div>
+{% if mode == "dual_strict" and not gemma.enabled %}<div class="warn">Mode is <b>dual_strict</b> but the Gemma engine is off, so every request is being blocked (ENGINE_FAILURE). Set it up in <a href="/settings">Settings</a>.</div>{% endif %}
+<div class="tbar" id="traffic">
+<span class="seg">{% for k, label in ov.ranges.items() %}<a href="/?range={{ k }}#traffic"{% if k == r %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</span>
+<span class="muted">Every number and chart below covers <b>{{ ov.ranges[r] | lower }}</b> and opens the matching events when clicked.</span>
+</div>
+{% if ov.from_rollup %}<p class="hint">Totals and time charts for this range come from the hourly history saved on disk, so they survive restarts. Lists of users, destinations and apps only cover the {{ ov.memory_events }} most recent events held in memory (up to {{ ov.capacity }}).</p>
+{% elif ov.truncated %}<p class="hint">History is limited to the last {{ ov.memory_events }} events since start, so the oldest part of this range may be missing.</p>{% endif %}
+<div class="kpis">{% for k in ov.kpis %}<a class="kpi{% if k.hot %} hot{% endif %}" href="{{ k.href }}"><b>{{ k.value }}</b><span>{{ k.label }}</span>{% if k.note %}<small>{{ k.note }}</small>{% endif %}</a>{% endfor %}</div>
+
+<h3>Traffic analysis</h3>
+<div class="legend">{% for a in ov.order %}<span><i style="background:{{ ov.colors[a] }}"></i>{{ a | capitalize }}</span>{% endfor %}</div>
+<div class="chart wide"><h4>Requests over time, by decision</h4>{{ ov.timeline }}</div>
+
+<h3 id="exfil">Data exfiltration monitoring</h3>
+{% set x = ov.exfil %}
+<div class="kpis">
+<a class="kpi" href="/events?range={{ r }}"><b>{{ x.up | bytes }}</b><span>Upload volume</span></a>
+<a class="kpi" href="/events?range={{ r }}"><b>{{ x.down | bytes }}</b><span>Download volume</span></a>
+<a class="kpi{% if x.blocked %} hot{% endif %}" href="/events?range={{ r }}&amp;action=block"><b>{{ x.blocked | bytes }}</b><span>Blocked data volume</span></a>
+<a class="kpi{% if x.sensitive %} hot{% endif %}" href="/events?range={{ r }}&amp;sensitive=yes"><b>{{ x.sensitive }}</b><span>Sensitive data transfers</span><small>{{ x.sensitive_bytes | bytes }} sent with sensitive data</small></a>
+</div>
+<div class="two">
+<div class="chart"><h4>Upload, download and blocked volume</h4>{{ x.volume }}</div>
+<div class="chart"><h4>Sensitive data transfers</h4>{{ x.sensitive_chart }}</div>
+</div>
+
+<div class="two">
+<div><h3>Decisions</h3><div class="chart"><h4>DLP decisions distribution</h4>{{ ov.donut }}</div></div>
+<div><h3>Sensitive data found</h3><div class="chart"><h4>Sensitive data classification</h4>{{ ov.classification.chart }}</div></div>
+</div>
+
+<h3>Data labeling and classification</h3>
+{% set lb = ov.labels %}
+<div class="two">
+<div class="chart"><h4>Sensitivity labels on files</h4>{{ lb.chart }}</div>
+<div class="chart"><h4>Auto-labelled vs manually labelled</h4>{{ lb.source }}
+{% if lb.status.under_labelled %}<p class="hint">{{ lb.status.under_labelled }} file{{ "" if lb.status.under_labelled == 1 else "s" }} carried a lower label than their content deserves.</p>{% endif %}</div>
+</div>
+
+<h3 id="genai">GenAI security monitoring</h3>
+{% set g = ov.genai %}
+<div class="kpis">
+<a class="kpi ai" href="/events?range={{ r }}&amp;app_category=genai"><b>{{ g.prompts }}</b><span>Prompts scanned</span><small>{{ g.requests }} requests to AI apps</small></a>
+<a class="kpi{% if g.blocked %} hot{% endif %}" href="/events?range={{ r }}&amp;app_category=genai&amp;action=block"><b>{{ g.blocked }}</b><span>Blocked prompts</span></a>
+<a class="kpi{% if g.sensitive %} hot{% endif %}" href="/events?range={{ r }}&amp;app_category=genai&amp;sensitive=yes"><b>{{ g.sensitive }}</b><span>Sensitive findings</span><small>prompts that carried sensitive data</small></a>
+</div>
+<div class="two">
+<div class="chart"><h4>Usage by AI platform</h4>{{ g.usage }}</div>
+<div class="chart"><h4>Sensitive data users tried to send to AI tools</h4>{{ g.types }}</div>
+</div>
+{% if g.apps %}<table><tr><th>AI platform</th><th class="num">Requests</th><th class="num">Prompts</th><th class="num">With sensitive data</th><th class="num">Blocked</th></tr>
+{% for a in g.apps %}<tr><td><a href="/events?range={{ r }}&amp;app={{ a.app | urlencode }}">{{ a.app }}</a></td><td class="num">{{ a.requests }}</td><td class="num">{{ a.prompts }}</td><td class="num"><a href="/events?range={{ r }}&amp;app={{ a.app | urlencode }}&amp;sensitive=yes">{{ a.sensitive }}</a></td><td class="num"><a href="/events?range={{ r }}&amp;app={{ a.app | urlencode }}&amp;action=block">{{ a.blocked }}</a></td></tr>{% endfor %}</table>{% endif %}
+
+<div class="two">
+<div><h3>Top destinations</h3>
+<div class="chart"><h4>Requests per destination, by decision</h4>{{ ov.destinations.chart }}</div>
+{% if ov.destinations.rows %}<table><tr><th>Destination</th><th class="num">Requests</th><th class="num">Sent</th><th class="num">Received</th><th class="num">Blocked</th></tr>
+{% for d in ov.destinations.rows %}<tr><td class="dest"><a href="{{ d.href }}">{{ d.name }}</a>{% if d.category %} <small>{{ d.category | replace("_", " ") }}</small>{% endif %}</td><td class="num">{{ d.requests }}</td><td class="num">{{ d.bytes_out | bytes }}</td><td class="num">{{ d.bytes_in | bytes }}</td><td class="num">{% if d.blocked %}<a class="bad" href="{{ d.blocked_href }}">{{ d.blocked }}</a>{% else %}0{% endif %}</td></tr>{% endfor %}</table>{% endif %}
+</div>
+<div><h3>Risky users and endpoints</h3>
+{% set rk = ov.risky %}
+<p class="muted"><a href="/events?range={{ r }}&amp;sensitive=yes&amp;activity=upload">{{ rk.uploads }} sensitive upload attempt{{ "" if rk.uploads == 1 else "s" }}</a>, <a href="/events?range={{ r }}&amp;sensitive=yes&amp;app_category=genai">{{ rk.genai }} sensitive GenAI submission{{ "" if rk.genai == 1 else "s" }}</a>.</p>
+{% set risk_rows = rk.users %}{% set kind = "User" %}{% include "_risk_table.html" %}
+{% set risk_rows = rk.endpoints %}{% set kind = "Endpoint" %}{% include "_risk_table.html" %}
+<p class="hint">Score 0 to 100: blocks and attempts to send sensitive data to uploads or AI tools weigh most. See <a href="/users">Users</a> for everyone.</p>
+</div>
+</div>
+
+<h3 id="latency">Inspection latency</h3>
+{% set lt = ov.latency %}
+<div class="kpis">
+<div class="kpi"><b class="mono">{{ lt.total[50] if lt.total[50] is not none else "-" }}</b><span>p50 ms</span></div>
+<div class="kpi"><b class="mono">{{ lt.total[95] if lt.total[95] is not none else "-" }}</b><span>p95 ms</span></div>
+<div class="kpi"><b class="mono">{{ lt.total[99] if lt.total[99] is not none else "-" }}</b><span>p99 ms</span></div>
+<div class="kpi"><b class="mono pair">{{ lt.dlp[50] if lt.dlp[50] is not none else "-" }} /<wbr> {{ lt.dlp[95] if lt.dlp[95] is not none else "-" }}</b><span>DLP engine p50/p95 ms</span></div>
+<div class="kpi ai"><b class="mono pair">{{ lt.ai[50] if lt.ai[50] is not none else "-" }} /<wbr> {{ lt.ai[95] if lt.ai[95] is not none else "-" }}</b><span>AI engine p50/p95 ms</span></div>
+</div>
+<div class="two">
+<div class="chart"><h4>End-to-end latency p50, p95, p99</h4>{{ lt.chart }}</div>
+<div class="chart"><h4>DLP engine vs AI engine processing time</h4>{{ lt.engines }}</div>
+</div>
+
+<h3 id="engines">AI vs DLP detection performance</h3>
+{% set en = ov.engines %}
+<div class="two">
+<div class="chart"><h4>Detections by engine</h4>{{ en.chart }}</div>
+<div><table class="kv">
+<tr><th>Findings in this period</th><td>{{ en.total }}</td></tr>
+<tr><th>Both engines agreed</th><td><a href="/events?range={{ r }}&amp;engine=both">{{ en.both }}</a></td></tr>
+<tr><th>Found by one engine only</th><td>{{ en.unique }}</td></tr>
+<tr><th>Added by the AI engine</th><td>{{ en.ai_extra_pct }}% of findings were caught only by the AI engine</td></tr>
+</table>
+<p class="hint">Findings count once per event and engine. False positives come from review cases that an analyst closed as false positive or benign. {% if not gemma.enabled %}The AI engine is off, so only the DLP engine is reporting.{% endif %}</p></div>
+</div>
+
+<h3>Latest events</h3>
+{% set events = recent %}{% include "_events_table.html" %}
+<p><a href="/events?range={{ r }}">All events in this period</a></p>
+{% endblock %}

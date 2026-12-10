@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>Events</h2>
+<form class="filters" method="get" action="/events">
+<label>User or host<input type="text" name="user" value="{{ f.user or '' }}"></label>
+<label>IP address<input type="text" name="ip" value="{{ f.ip or '' }}"></label>
+<label>User ID<input type="text" name="user_id" value="{{ f.user_id or '' }}"></label>
+<label>Device<input type="text" name="device" value="{{ f.device or '' }}"></label>
+<label>Destination<input type="text" name="destination" value="{{ f.destination or '' }}"></label>
+<label>App<select name="app"><option value="">Any</option>{% for o in options.app %}<option{% if f.app == o %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>
+<label>Data type<select name="type"><option value="">Any</option>{% for o in options.type %}<option{% if f.type == o %} selected{% endif %}>{{ o }}</option>{% endfor %}</select></label>
+<label>Data class<select name="category"><option value="">Any</option>{% for k, v in classes %}<option value="{{ k }}"{% if f.category == k %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Engine<select name="engine"><option value="">Any</option>{% for k, v in engines.items() %}<option value="{{ k }}"{% if f.engine == k %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+<label>Action<select name="action"><option value="">Any</option>{% for a in all_actions %}<option value="{{ a }}"{% if f.action == a %} selected{% endif %}>{{ action_names.get(a, a) }}</option>{% endfor %}</select></label>
+<label>Severity<select name="severity"><option value="">Any</option>{% for s in severities %}<option{% if f.severity == s %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+<label>Period<select name="range"><option value="">All in memory</option>{% for k, v in ranges.items() %}<option value="{{ k }}"{% if f.range == k %} selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+{% for k in ("user_key", "department", "app_category", "activity", "channel", "label", "reason", "sensitive", "since", "until") %}{% if f[k] %}<input type="hidden" name="{{ k }}" value="{{ f[k] }}">{% endif %}{% endfor %}
+<button>Filter</button> <a href="/events">Clear all</a>
+</form>
+{% if chip_list %}<div class="chips"><span class="muted">Showing:</span>{% for c in chip_list %}<a class="chip" href="{{ c.href }}" title="Remove this filter"><b>{{ c.label }}:</b> {{ c.value }} &times;</a>{% endfor %}</div>{% endif %}
+{% if f.user_key %}<p class="muted">Events of one user profile. <a href="/users/intel/{{ f.user_key | urlencode }}">Open the user intelligence profile</a></p>{% endif %}
+<p class="muted"><b>{{ matched }}</b> matching event{{ "" if matched == 1 else "s" }} of {{ held }} held in memory{% if matched > events|length %}, newest {{ events|length }} shown{% endif %}. <a href="/api/events?{{ query }}">JSON</a></p>
+<div class="legend">{% for a in order %}<span><i style="background:{{ colors[a] }}"></i>{{ a | capitalize }}</span>{% endfor %}</div>
+<div class="chart wide"><h4>Event timeline ({{ ranges[page.range] | lower }})</h4>{{ page.timeline }}</div>
+<div class="charts">
+<div class="chart"><h4>Event distribution by app type</h4>{{ page.app_category }}</div>
+<div class="chart"><h4>Event distribution by channel</h4>{{ page.channel }}</div>
+<div class="chart"><h4>Event distribution by activity</h4>{{ page.activity }}</div>
+<div class="chart"><h4>Severity distribution</h4>{{ page.severity }}</div>
+</div>
+<h3>Events</h3>
+<p class="hint">Events hold metadata only (types, locations, value hashes, reason codes), never request content. They live in memory (the newest {{ capacity }}), so a restart wipes them.</p>
+{% include "_events_table.html" %}
+{% endblock %}

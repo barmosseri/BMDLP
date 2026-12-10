@@ -1,0 +1,489 @@
+proxy:
+  port: 8080
+  # Loopback only. The proxy authenticates nobody unless auth_token is set,
+  # so a wider bind would be an open relay for anything that can reach this
+  # machine. Binding elsewhere without a token is refused outright.
+  # To serve other PCs on the network: host: 0.0.0.0 AND set
+  # AIDLP_PROXY__AUTH_TOKEN (clients give it as the proxy password).
+  host: 127.0.0.1
+  metrics_port: 9090
+  # The Prometheus endpoint is unauthenticated; kept off the network on its
+  # own knob so exposing the proxy does not silently expose the metrics.
+  metrics_host: 127.0.0.1
+  # Shared secret callers must present as `Proxy-Authorization: Bearer <token>`
+  # or `Basic base64(user:<token>)`. Required to bind anything but loopback.
+  # Supply it via AIDLP_PROXY__AUTH_TOKEN rather than committing it here.
+  # auth_token: null
+  # Office networks whose PCs may use the proxy with no password (needed for
+  # automatic PAC/WPAD setup -- a PAC file cannot carry a password). Others
+  # need auth_token, or are refused. Env: AIDLP_PROXY__TRUSTED_NETWORKS='["192.168.1.0/24"]'
+  trusted_networks: []
+  # Automatic client setup server: /proxy.pac, /wpad.dat, /ca.cer, /setup.ps1.
+  # 0 disables it. Use 80 for DNS-based WPAD discovery (http://wpad.<domain>/wpad.dat).
+  pac_port: 8082
+  # public_host: dlp.company.local   # name clients use (default: the IP they reached)
+  pac_bypass: []                     # extra hosts that go direct, e.g. "*.corp.local"
+  pac_fallback_direct: false         # proxy down: false = no Internet, true = go direct
+  # Skip verification of the upstream server's certificate. Leave this false.
+  # Turning it on accepts ANY certificate, so the prompts the proxy forwards
+  # can be intercepted and altered in transit -- redaction does not protect
+  # against that. Replaces the old `ssl_bump`, which did the same thing under
+  # a misleading name and defaulted to on.
+  upstream_insecure: false
+  # WebSocket traffic: inspect (each client message is checked; only an
+  # offending message is dropped, the connection stays up) | block (refuse
+  # WebSockets) | allow (relay uninspected).
+  websocket_mode: inspect
+  websocket_block_notice: false    # also send the page a JSON notice when a message is dropped
+  websocket_max_binary: 65536      # binary messages up to this size are inspected if they are UTF-8 text
+  # TLS decryption. all = decrypt everything (default). selective = decrypt
+  # only hosts in decrypt_categories. Hosts in bypass_hosts are never
+  # decrypted (banking, health, certificate-pinned apps) and are relayed
+  # without any inspection. Patterns: exact host, *.domain, .domain or a glob.
+  tls_decrypt:
+    mode: all
+    bypass_hosts: []               # e.g. ["*.mybank.com", "update.microsoft.com", "*.push.apple.com"]
+    decrypt_categories: [genai, cloud_storage, email, file_sharing, code_hosting, collaboration, unknown]
+
+dlp:
+  static_terms_file: "terms.txt"
+  ml_enabled: true
+  ml_threshold: 0.5
+  # Max seconds for a single ML analysis before the request fails closed.
+  ml_timeout: 30.0
+  # NLP Model to use (en_core_web_lg, en_core_web_md, en_core_web_sm)
+  nlp_model: "en_core_web_sm"
+  # List of entities to detect (null = all). Example: ["PERSON", "PHONE_NUMBER"]
+  entities: null
+  secrets_provider:
+    type: "file" # or "vault"
+    vault:
+      url: "http://localhost:8200"
+      token: "" # Set via VAULT_TOKEN env var
+      path: "aidlp/terms"
+  replacement_token: "[REDACTED]"
+
+# IAI ITC DLP. Everything runs in this one process: no database,
+# no Prometheus server, no Redis. Most of this can also be changed at runtime
+# from the dashboard (stored encrypted in <data_dir>/settings.enc).
+dual:
+  # rules       : DLP engine (built-in + Presidio + terms.txt) + your
+  #               custom_rules, then the policy. No AI.
+  # dual_strict : DLP engine + your custom_rules + Gemma AI analyse every
+  #               request; results are correlated; disagreements are held for
+  #               review; any engine failure blocks. Nothing is forwarded
+  #               without a decision. (The old "dlp_only" now means "rules".)
+  mode: rules
+  # Detect, log and alert, but never mask or block (trial period).
+  # Also switchable in the dashboard Settings.
+  monitor_only: false
+  dashboard_enabled: true
+  dashboard_host: 127.0.0.1   # keep the analyst console off the network
+  dashboard_port: 8081
+  data_dir: data
+  event_buffer_size: 5000     # in-memory events (lost on restart)
+  use_presidio: true
+  presidio_ignore: [DATE_TIME, NRP, URL]
+  # Deterministic check of upstream responses for leaked secrets: mask | block | off
+  response_policy: mask
+  # What happens when an inspection engine or the inspection pipeline
+  # fails or times out. fail_closed: block (reason ENGINE_FAILURE).
+  # fail_open: forward and record an alert (reason FAIL_OPEN).
+  # policy.on_engine_failure, when set, overrides this for engine failures.
+  failure_mode: fail_closed
+  # GenAI tools (ChatGPT, Gemini, Claude, Copilot...). Prompts are extracted
+  # from the request and inspected; a prompt with sensitive data is blocked
+  # (reason GENAI_SENSITIVE_PROMPT). allowed_apps empty = every AI tool is
+  # sanctioned; otherwise others are unsanctioned and get unsanctioned_action
+  # (allow | alert | warn | review | block, reason GENAI_UNSANCTIONED_APP).
+  genai:
+    block_sensitive_prompts: true
+    allowed_apps: []               # e.g. ["ChatGPT", "Copilot"]
+    blocked_apps: []               # e.g. ["DeepSeek"]
+    unsanctioned_action: block
+  # Per app category and activity: inspect (default) | allow | alert | block.
+  # Categories: genai, cloud_storage, email, code_hosting, collaboration,
+  # file_sharing, other, or "*". Activities: view, download, upload, edit,
+  # share, send_message, prompt, login, other.
+  activity_policy: {}
+  #   cloud_storage: {upload: inspect, share: alert}
+  #   file_sharing: {upload: block}
+  # Extra app catalogue entries, checked before the built-in ones.
+  apps: []
+  #   - {pattern: "*.corp-wiki.example", app: "Corp Wiki", category: collaboration}
+  # Content inspection of uploaded files.
+  ocr_enabled: true                  # read text in images and screenshots
+  ocr_max_image_bytes: 20971520
+  ocr_max_pixels: 40000000
+  ocr_timeout: 20
+  ocr_max_images: 10                 # per request
+  max_archive_depth: 5               # archives and documents nested in each other
+  max_archive_members: 1000
+  max_expanded_bytes: 52428800       # total unpacked size per request (zip bombs)
+  ai_image_max_bytes: 4194304        # images kept for the AI engine, each
+  cdr_enabled: true                  # strip author, comments and metadata from files
+  cdr_uploads: true                  # apply it to files uploaded through the proxy
+  upload_reassembly_bytes: 33554432  # chunked uploads buffered per upload
+  upload_reassembly_total_bytes: 134217728
+  upload_reassembly_ttl: 900
+  gemma:
+    enabled: false
+    # Local: ollama | lmstudio | vllm | llamacpp. Cloud (need an API key and
+    # allow_external_ai_runtime): openai | anthropic | gemini | openrouter |
+    # azure_openai | groq | mistral | deepseek | xai. Or custom (any
+    # OpenAI-compatible URL). Pick it from the dashboard Settings dropdown.
+    provider: ollama
+    base_url: http://127.0.0.1:11434/v1   # blank = the provider's default
+    model: gemma4
+    # api_key: set it in the dashboard (stored encrypted) or via
+    # AIDLP_DUAL__GEMMA__API_KEY. Never commit it here.
+    timeout: 30
+    max_concurrency: 4
+    max_chars_per_call: 12000
+    json_mode: true
+    # A non-local endpoint receives the very content being inspected.
+    allow_external_ai_runtime: false
+    # Vision: images from requests (screenshots, scans) are sent to the model
+    # (OpenAI-compatible providers only), downscaled to vision_max_px.
+    vision: true
+    vision_max_px: 1600
+    vision_max_images: 4
+  policy:
+    min_severity: MEDIUM
+    # Per category: allow | alert | warn | mask | review | block.
+    #   alert = forward unchanged, alert the security team only.
+    #   warn = tell the user; see intelligence.warn_style. Alert channels (e-mail,
+    #   Teams, webhook, syslog/SIEM, Windows Event Log) are set in the
+    #   dashboard's Alerts page. Defaults: CREDENTIAL and
+    # SECRET block, SOURCE_CODE review, everything else mask.
+    category_actions:
+      PII: mask
+      FINANCIAL: mask
+      CONFIDENTIAL: mask
+      HEALTH: mask
+      CREDENTIAL: block
+      SECRET: block
+      SOURCE_CODE: review
+      INTELLECTUAL_PROPERTY: review
+      CUSTOM: review
+    on_dlp_only: review         # rules found it, the model did not
+    on_gemma_only: review       # the model found it, the rules did not
+    on_gemma_unlocated: review  # model evidence not found verbatim in the request
+    # Unset: follows dual.failure_mode (fail_closed = block, fail_open =
+    # alert). Set it to override failure_mode for engine failures.
+    # on_engine_failure: block
+    on_unsupported_content: block
+    # Files that cannot be inspected: allow | alert | review | block.
+    # Empty unsupported = follow on_unsupported_content.
+    unscannable:
+      encrypted: block     # password-protected archives, PDFs, Office files
+      oversized: block     # over the archive depth, member or size limits
+      corrupted: block     # damaged files that cannot be opened
+      unsupported: ""      # executables, unknown binary, images with OCR off
+    on_file_type_mismatch: alert   # e.g. an .xlsx renamed to .txt
+    min_gemma_confidence: 0.5
+  # AI & Learning (all editable in the dashboard's "AI & Learning" page).
+  # The AI verdict and the behaviour score can only make a decision stricter.
+  intelligence:
+    org_context: ""             # what your business does / what must never leave
+    share_rules_with_ai: true   # give the AI the rule names, categories and actions
+    ai_enforcement: true        # AI whole-request risk may escalate...
+    ai_min_risk: 70             # ...when its risk score >= this
+    ai_max_action: block        # ...up to at most this action
+    behavior_enabled: true      # per-computer burst / new destination / off-hours scoring
+    behavior_alert_score: 60
+    behavior_block_score: 0     # 0 = never block on behaviour alone
+    behavior_burst: 5           # sensitive requests in 10 minutes
+    warn_style: confirm         # confirm: hold until the user confirms; notify: send + warn
+    confirm_valid_minutes: 10
+    keep_excerpts: true         # redacted context ([TYPE] in place of values) for analysts
+    ai_examples: 8              # analyst-labelled examples shown to the AI
+  # Individual user behaviour analytics (UEBA) and the per-user risk score.
+  # Every user (verified identity, or the computer's IP when unverified) gets
+  # an own profile and baseline; new activity is compared with that user's
+  # own history only. Profiles hold counts, site and app names and event ids,
+  # never content, and are stored encrypted (data/ueba.enc).
+  ueba:
+    enabled: true               # learn per-user baselines and score every user 0-100
+    profile_unverified: true    # also profile unverified computers (key "ip:<address>")
+    min_baseline_days: 7        # a profile is "learning" (no risk points, no enforcement)...
+    min_baseline_events: 100    # ...until it has this many active days AND this many requests
+    baseline_days: 30           # days of history the personal baseline is built from
+    anomaly_threshold: 3.5      # robust z-score (vs the user's own median/MAD) for a volume spike
+    risk_window_days: 7         # contributions older than this no longer count in the risk score
+    risk_half_life_hours: 48    # a contribution counts half after this many hours
+    weights:                    # relative weight of each risk component (0 = ignore it)
+      anomalies: 1.0            # behavioural anomalies (volume spikes, correlated detections)
+      sensitive_access: 1.0     # sensitive data handled, new kinds of sensitive data
+      external_transfer: 1.0    # sensitive data sent to external sites or mail recipients
+      genai: 1.0                # GenAI use: sensitive prompts, new or unsanctioned GenAI apps
+      unusual_activity: 1.0     # off-hours, first-time sites/apps, new devices, behaviour change
+      dlp_violations: 1.0       # blocks, reviews, warnings, masks and alerts by the DLP policy
+    alert_score: 70             # a request whose anomaly score reaches this is raised to ALERT
+    block_score: 0              # ...and blocked when it reaches this (0 = never block on behaviour)
+    review_risk: 0              # hold sensitive external requests of users at/above this risk (0 = off)
+    learn_from_blocked: false   # blocked requests are never learned as normal behaviour
+    drift_threshold: 0.35       # Jensen-Shannon distance (0-1) of last week vs baseline = behaviour change
+    isolation_forest: true      # per-user isolation forest over the user's own daily activity (needs 10+ days)
+    iforest_threshold: 0.6      # isolation score (0.5 ordinary, 1 isolated) that flags a whole day as unusual
+    sequence_window_hours: 24   # sensitive access / mass download / archive, then external upload or GenAI = chain
+    peer_groups: true           # also compare today's totals with verified peers in the same department
+    peer_min_size: 5            # ...only when the department has at least this many profiled peers
+    peer_factor: 5.0            # ...and the user is at least this many times the peers' usual daily total
+    retention_days: 90          # drop daily history and profiles inactive for longer than this
+    max_profiles: 50000         # least recently seen profiles are evicted above this
+    require_justification: true # analysts must give a reason to open a user's profile (audited)
+    pseudonymize_lists: false   # show pseudonyms (user-3fa9c2) instead of names in user lists
+    ai_review: true             # allow on-demand AI review of a profile (counts only, no names)
+  # How the rules engine and the AI keep each other up to date.
+  sync:
+    reconcile: true             # AI re-checks, with the rule hits as hints, what only the rules found
+    reconcile_max_segments: 8
+    auto_learn: true            # values the AI keeps finding become rule detections (hash only)
+    min_occurrences: 3          # AI sightings needed...
+    min_confidence: 0.8         # ...each at least this confident
+    requires_analyst_confirmation: true  # learned values wait for approval unless an analyst confirmed one
+    negative_examples: 5        # analyst-confirmed false positives shown to the AI
+  # Extra rules-engine detection: intellectual property, EDM, fingerprints.
+  # EDM datasets and fingerprinted documents are loaded from the dashboard
+  # (stored hash-only in data_dir).
+  detection:
+    ip_markers: true            # CONFIDENTIAL / PROPRIETARY / TRADE SECRET markings, patent markers
+    source_code: true
+    source_code_min_lines: 8
+    code_names: []              # internal project code names, e.g. ["Project Falcon"]
+    edm_min_fields: 2           # fields of one record that must appear together
+    edm_window: 300             # ...within this many characters
+    fingerprint_k: 5            # words per shingle
+    fingerprint_window: 4
+    fingerprint_threshold: 0.3  # share of a document's fingerprints found in the text
+    fingerprint_min_matches: 3
+  # Sensitivity labels: read (Purview/MIP, PDF metadata, markings), auto-label
+  # from findings, write into Office/PDF files, and enforce per destination.
+  labels:
+    enabled: true
+    names: [Public, Internal, Confidential, Highly Confidential]   # lowest to highest
+    default_label: Internal
+    auto_label: true
+    rules: null                 # null = built-in rules (see src/dual/labels.py DEFAULT_RULES)
+    policy: null                # null = built-in label x destination policy (DEFAULT_POLICY)
+    label_ids: {}               # label name -> Purview label GUID
+  # Organisation-specific detectors, run by the rules engine on top of the
+  # built-in ones (cards, IBAN, SSN, email, phone, IP, cloud/API keys, JWT,
+  # private keys, connection strings, passwords). Ported from the original
+  # inline-dlp-proxy rule set (rules/dlp_patterns.json), tightened where the
+  # original matched any long number. Severity LOW = logged only (below
+  # policy.min_severity), not acted on.
+  custom_rules:
+    - name: ISRAELI_ID_NUMBER
+      # Israeli Teudat Zehut: 8 digits + 1 check digit (Luhn-style), validated.
+      # Matches 9 digits (039337423) or the written form with the check digit
+      # split off, leading zero optional (03933742-3 / 3933742-3). Bare 8-digit
+      # numbers are skipped (too many dates like 20261208). Next to a keyword
+      # (ת.ז / תעודת זהות / ID) the built-in ISRAELI_ID also catches 5-9 digits.
+      # Graded CRITICAL like the original's national-ID rule.
+      pattern: '(?<![\d.\-/])(?:\d{9}|\d{7,8}-\d)(?![\d.\-/])'
+      validator: israeli_id
+      category: PII
+      severity: CRITICAL
+    - name: SA_MSISDN
+      pattern: '(?<![\d+])(?:\+?27|0)[1-9]\d{8}\b'
+      category: PII
+      severity: MEDIUM
+    - name: IMEI_IMSI
+      pattern: '\b(?:imei|imsi)\b\D{0,10}(\d{14,17})\b'
+      group: 1
+      category: PII
+      severity: HIGH
+      ignore_case: true
+    - name: GEO_COORDINATES
+      pattern: '(?<![\d.])[-+]?(?:90|[1-8]?\d)\.\d{3,},\s*[-+]?(?:180|1[0-7]\d|[1-9]?\d)\.\d{3,}\b'
+      category: PII
+      severity: MEDIUM
+    - name: PHYSICAL_ADDRESS
+      pattern: '(?:address|street|location)["''\s]*[:=]["''\s]*(\d+\s+[A-Za-z\s]+(?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Boulevard|Blvd|Way|Court|Ct))\b'
+      group: 1
+      category: PII
+      severity: MEDIUM
+    - name: BEARER_TOKEN
+      pattern: '\bbearer\s+([A-Za-z0-9\-_=.+/]{20,})'
+      group: 1
+      category: CREDENTIAL
+      severity: HIGH
+      ignore_case: true
+    - name: DATABASE_PASSWORD
+      pattern: '\b(?:db|database)[_-]?(?:pass|password|pwd)["''\s]*[:=]["''\s]*([^''"\s,;]+)'
+      group: 1
+      category: CREDENTIAL
+      severity: CRITICAL
+      ignore_case: true
+    - name: DATABASE_USERNAME
+      pattern: '\b(?:db|database)[_-]?(?:user|username)["''\s]*[:=]["''\s]*([A-Za-z0-9_\-]+)'
+      group: 1
+      category: CONFIDENTIAL
+      severity: MEDIUM
+      ignore_case: true
+    - name: DATABASE_NAME
+      pattern: '\b(?:db|database)[_-]?name["''\s]*[:=]["''\s]*([A-Za-z0-9_\-]+)'
+      group: 1
+      category: CONFIDENTIAL
+      severity: MEDIUM
+      ignore_case: true
+    - name: DATABASE_URL
+      pattern: '\b(?:mysql|postgres|postgresql|mongodb(?:\+srv)?|redis|mssql|oracle)://[^\s"'']+'
+      category: CONFIDENTIAL
+      severity: HIGH
+    - name: BANK_ACCOUNT_NUMBER
+      pattern: '(?:bank[_\s-]*account[_\s-]*(?:number|no|num)?|account[_\s-]*(?:number|no|num)|acc[_\s-]*(?:number|no|num))["''\s#:-]*[:=]["''\s#:-]*(\d{10,17})\b'
+      group: 1
+      category: FINANCIAL
+      severity: CRITICAL
+      ignore_case: true
+    - name: SWIFT_CODE
+      pattern: '(?i:swift[_\s-]*code|bic[_\s-]*code|swift[_\s-]*bic)["''\s]*[:=]["''\s]*([A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?)\b'
+      group: 1
+      category: FINANCIAL
+      severity: HIGH
+    - name: TAX_ID
+      pattern: '(?:tax[_\s-]*id|vat[_\s-]*(?:id|number)|tax[_\s-]*number)["''\s:-]*[:=]["''\s:-]*(\d{9,})\b'
+      group: 1
+      category: FINANCIAL
+      severity: HIGH
+      ignore_case: true
+    - name: INVOICE_NUMBER
+      pattern: '(?i:invoice|inv)[_\s#:-]*(?i:number|no|id)["''\s#:-]*[:=]["''\s#:-]*([A-Z0-9]{5,})\b'
+      group: 1
+      category: FINANCIAL
+      severity: MEDIUM
+    - name: CONTRACT_REFERENCE
+      pattern: '(?i:contract|agreement)[_\s#:-]*(?i:number|no|ref|id)["''\s#:-]*[:=]["''\s#:-]*([A-Z0-9]{6,})\b'
+      group: 1
+      category: CONFIDENTIAL
+      severity: MEDIUM
+    - name: FIREBASE_URL
+      pattern: '\b[\w-]+\.firebaseio\.com\b'
+      category: CONFIDENTIAL
+      severity: MEDIUM
+    # File transfers (category CUSTOM -> review below): executables and archives.
+    - name: EXECUTABLE_OR_ARCHIVE_FILE
+      pattern: '(?:filename|name)["'']*\s*[:=]\s*["'']?([^"''\s]*\.(?:exe|dll|so|dylib|bin|msi|zip|deb|rpm|tar|gz|tgz|bz2|7z|rar))\b'
+      group: 1
+      category: CUSTOM
+      severity: HIGH
+      ignore_case: true
+    # Same, for a JSON/form value that is just a file name (keys are not
+    # part of the inspected text).
+    - name: EXECUTABLE_OR_ARCHIVE_FILE
+      pattern: '^[^\s"'']+\.(?:exe|dll|so|dylib|bin|msi|zip|deb|rpm|tar|gz|tgz|bz2|7z|rar)$'
+      category: CUSTOM
+      severity: HIGH
+      ignore_case: true
+    # Documents and source files: logged only (LOW), as in the original.
+    - name: DOCUMENT_OR_SOURCE_FILE
+      pattern: '(?:filename|name)["'']*\s*[:=]\s*["'']?([^"''\s]*\.(?:pdf|docx?|xlsx?|pptx?|py|js|java|cpp|c|go|rs|rb|php))\b'
+      group: 1
+      category: CUSTOM
+      severity: LOW
+      ignore_case: true
+  # Your own rules go in the list above, e.g.:
+  #  - name: PROJECT_CODENAME
+  #    pattern: '\bProject\s+(Falcon|Orion)\b'
+  #    category: CONFIDENTIAL
+  #    severity: HIGH
+  #    ignore_case: true
+  # Built-in SMTP relay. Point mail clients or servers (Outlook, scanners,
+  # application servers, or an Exchange send connector) at host:port. Mail is
+  # inspected like web traffic; sensitive mail is encrypted (AES-256 ZIP, the
+  # password goes to the sender only), blocked, masked or only alerted.
+  smtp:
+    enabled: false
+    host: 127.0.0.1             # 0.0.0.0 needs auth or allowed_networks (no open relay)
+    port: 2525
+    tls_cert: null              # PEM files to offer STARTTLS
+    tls_key: null
+    auth_username: null         # require login (needs TLS off loopback)
+    auth_password: null
+    allowed_networks: [127.0.0.0/8, "::1/128"]
+    internal_domains: []        # e.g. [example.com]
+    inspect_internal: true
+    on_sensitive: encrypt       # encrypt | block | mask | alert
+    internal_on_sensitive: alert
+    respect_block: true         # credentials/secrets are rejected (550) even in encrypt mode
+    notify_sender: true
+    notice_from: dlp-noreply@localhost
+    max_message_size: 26214400
+    max_recipients: 100
+    queue_max: 1000
+    retry_minutes: [1, 5, 15, 60, 240]
+    max_queue_hours: 48
+    next_hop:
+      mode: smarthost           # smarthost | direct (MX lookup)
+      host: ""                  # e.g. smtp.office365.com or your Exchange server
+      port: 25
+      starttls: true
+      tls_insecure: false
+      username: null
+      password: null
+      timeout: 30
+      helo_name: ""
+  # User identity: who is behind each request. Only identities the proxy checks
+  # itself are trusted (proxy sign-in against the directory, or a sign-in on the
+  # client portal). Identity headers sent by clients are never trusted, and the
+  # tray agent's computer and user names are kept only as unverified hints.
+  identity:
+    enabled: true
+    proxy_auth: "off"           # "off", "local" or "ldap": check Proxy-Authorization (Basic) sign-ins
+    portal_login: []            # sign-in methods on the portal (http://<proxy>:8082/signin): local, ldap, oidc
+    require_identity: false     # true = refuse traffic from anyone who isn't signed in
+    session_ttl_minutes: 480    # a portal or SSO sign-in links the computer's IP to the user this long
+    credential_cache_seconds: 600   # good directory checks are remembered (as a salted hash) this long
+    max_failures: 5             # failed sign-ins (per IP and per username) before a lockout
+    lockout_seconds: 300        # how long a lockout lasts, and the window failures are counted in
+    strip_client_identity_headers: true   # remove headers like X-Forwarded-User before forwarding
+    # client_identity_headers: [X-Forwarded-User, X-Remote-User, ...]   # headers that are ignored and flagged
+    max_groups: 25              # at most this many group names go into each event
+    # event_fields: [whoami, username, user_id, email, domain, department, title, groups,
+    #                source_ip, hostname, device_id, session_id, auth_method, verified]   # what events keep
+    # Accounts for labs and small sites without a directory. Make password_hash with:
+    #   python -m src.dual.identity hash-password
+    local_users: []
+    #  - username: jdoe
+    #    password_hash: "pbkdf2_sha256$310000$..."
+    #    domain: CORP
+    #    email: jdoe@corp.example
+    #    department: Finance
+    #    title: Analyst
+    #    groups: [Finance]
+    ldap:                       # Active Directory or another LDAP directory
+      url: ""                   # e.g. ldaps://dc01.corp.example:636 (ldap:// needs start_tls)
+      start_tls: true
+      ca_file: ""               # PEM file with the directory's CA; empty = the system store
+      domain: ""                # NetBIOS domain, e.g. CORP (users sign in as CORP\jdoe)
+      upn_suffix: ""            # e.g. corp.example (the proxy binds as jdoe@corp.example)
+      bind_dn: ""               # read-only service account for attribute lookups; empty = the user's own bind
+      bind_password: ""
+      base_dn: ""               # e.g. DC=corp,DC=example
+      user_filter: "(&(objectClass=user)(sAMAccountName={username}))"
+      timeout: 5
+    oidc:                       # single sign-on: Microsoft Entra ID, Okta, ADFS, Keycloak...
+      issuer: ""                # e.g. https://login.microsoftonline.com/<tenant-id>/v2.0
+      client_id: ""             # register http://<proxy>:8082/signin/callback as the redirect URI
+      client_secret: ""
+      tenant_id: ""             # Entra ID: only accept users from this tenant
+      domain: ""                # shown as DOMAIN\user for SSO users (empty = their sign-in name)
+      scopes: [openid, profile, email]
+      graph_enrichment: false   # look up department, job title and groups in Microsoft Graph
+  # Data at rest: scan local folders and UNC shares reachable from this server.
+  at_rest:
+    enabled: false
+    targets: []                 # e.g. ['D:\Finance', '\\fileserver\share'] (single quotes)
+    include: ["*"]
+    exclude: ["~$*", "*.tmp", Thumbs.db, desktop.ini]
+    max_file_size: 52428800
+    interval_minutes: 1440      # 0 = manual runs only
+    threads: 4
+    follow_symlinks: false
+    record_clean: false
+    action: report              # report | quarantine
+    quarantine_dir: ""          # default <data_dir>/at_rest_quarantine
+    apply_labels: false

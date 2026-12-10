@@ -1,0 +1,19 @@
+# Security overrides applied on top of the poetry.lock export, hash-pinned.
+#
+# tornado: mitmproxy 12.3.1 (newest release) declares tornado<=6.5.10, which
+# leaves GHSA-pcg2-g6cj-q92c, GHSA-pw9p-v7r6-gx4p, GHSA-r4j5-9xpp-3985 and
+# GHSA-5cjw-f85j-cv6r unfixed. mitmproxy main already allows tornado<=6.6.1,
+# so 6.6.1 is the version upstream will ship next. Installed with --no-deps
+# in the image (Dockerfile) and CI. Remove this entry, and the matching
+# poetry.lock note in osv-scanner.toml, once a mitmproxy release allows it.
+#
+# Hashes: CPython abi3 wheels (3.11+) and the sdist, from PyPI.
+tornado==6.6.1 \
+    --hash=sha256:1b6ff57cc69b339f8feb9e7b567b0e0eacb16bfaf234159496623ef7a67ba640 \
+    --hash=sha256:da6ce2da215810d56539fa6cac77d9e27f4d8139c6868c53436b2fe933f43c79 \
+    --hash=sha256:6596f3e939962f13099ce8d1a96b83226e908ca369b193370a6efa84585a1601 \
+    --hash=sha256:b62fded687e55acaf9e36c1230b006066a35b3f6df093ba1fd3b2ff592070e1d \
+    --hash=sha256:a8d3e6acde5a80d13b13b5e4c7c226ca682f31d0a62b6c33cea038714bc2de1b \
+    --hash=sha256:5cb82ca38596e1350fceaf994f287847f82f7b8436380d36ba0937a03107d0ee \
+    --hash=sha256:58d2f47e7b54fded3407dbbbe4e59d29ca627f85bf6c0f21f0b151c6c7fc9c53 \
+    --hash=sha256:28e6311402af59c8b02e3fa0f5e7d8eb465b25081381803b127d97e6a4395d5a

@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>Settings</h2>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+{% if gemma.allow_external_ai_runtime and not local %}<div class="warn"><b>External AI provider is on.</b> Inspected request content goes to {{ gemma.endpoint }} ({{ spec.label }}), and it may include the sensitive data.</div>{% endif %}
+<h3 id="health">System status</h3>
+<table><tr><th>Component</th><th>State</th><th>Details</th></tr>
+{% for h in health %}<tr><td class="nowrap">{% if h.href %}<a href="{{ h.href }}">{{ h.name }}</a>{% else %}{{ h.name }}{% endif %}</td>
+<td><span class="{{ 'ok' if h.state == 'ok' else 'bad' if h.state == 'bad' else 'muted' }}">{{ {"ok": "OK", "bad": "Problem", "warn": "Attention", "off": "Off"}[h.state] }}</span></td><td>{{ h.detail }}</td></tr>{% endfor %}</table>
+
+<h3 id="mail">Held email</h3>
+{% if relay %}{% set held = relay.held() %}
+<table><tr><th>Received</th><th>From</th><th>To</th><th class="num">Size</th><th>Event</th><th></th></tr>
+{% for m in held %}<tr><td class="mono nowrap">{{ m.created | when }}</td><td>{{ m.mail_from }}</td><td><small>{{ (m.rcpts or []) | join(", ") }}</small></td><td class="num">{{ (m.size or 0) | bytes }}</td><td>{% if m.event_id %}<a href="/events/{{ m.event_id }}">event</a>{% endif %}</td>
+<td class="row-actions"><form method="post" action="/settings/mail/{{ m.id }}/release"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Release</button></form>
+<form method="post" action="/settings/mail/{{ m.id }}/discard"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="danger">Discard</button></form></td></tr>
+{% else %}<tr><td colspan="6" class="empty">No email is held for review.</td></tr>{% endfor %}</table>
+{% else %}<p class="muted">The SMTP relay is off, so no email is held. Turn it on with <code>dual.smtp.enabled</code> in <code>config.yaml</code>.</p>{% endif %}
+
+<h3 id="at-rest">Files at rest</h3>
+{% if scanner %}{% set st = scanner.status() %}
+<p>{{ (st.targets or []) | length }} target(s): {{ (st.targets or []) | join(", ") }}. Every {{ st.interval_minutes }} minutes.
+{% if st.last_run and st.last_run.finished %}Last run {{ st.last_run.finished | when }}: {{ st.last_run.files_scanned }} files, {{ st.last_run.sensitive }} sensitive.{% else %}No scan has finished yet.{% endif %}
+{% if st.running %}<b>Scanning now.</b>{% endif %}</p>
+<form method="post" action="/settings/at-rest/run"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Run a scan now</button> <small>Waits until the scan finishes.</small></form>
+<div class="scroll"><table><tr><th>File</th><th>Label</th><th>Found</th><th>Action</th><th>Scanned</th></tr>
+{% for r in scanner.results(50) %}<tr><td class="break mono"><small>{{ r.path }}</small></td><td>{{ r.label or "-" }}</td><td>{% for t in r.types or [] %}<a href="/events?type={{ t | urlencode }}&amp;channel=at_rest">{{ t }}</a> {% endfor %}</td><td>{{ r.action }}</td><td class="mono nowrap">{% if r.event_id %}<a href="/events/{{ r.event_id }}">{{ r.scanned | when }}</a>{% else %}{{ r.scanned | when }}{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="empty">No sensitive files found yet.</td></tr>{% endfor %}</table></div>
+{% else %}<p class="muted">The at-rest scanner is off. Turn it on with <code>dual.at_rest.enabled</code> and list folders in <code>dual.at_rest.targets</code>.</p>{% endif %}
+
+<h3 id="identity">Identity &amp; UEBA</h3>
+{% set st = idn.stats %}{% set us = idn.ueba %}{% set uc = idn.ucfg %}
+<div class="two">
+<table class="kv">
+<tr><th>Proxy authentication</th><td>{% if st.proxy_auth == "off" %}<span class="muted">Off</span>{% else %}<span class="ok">{{ st.proxy_auth | upper }}</span>{% endif %}</td></tr>
+<tr><th>Portal sign-in</th><td>{% if st.portal_login %}{{ st.portal_login | map("upper") | join(", ") }}{% else %}<span class="muted">Off</span>{% endif %}</td></tr>
+<tr><th>Require a verified identity</th><td>{% if st.require_identity %}<span class="ok">Yes</span>, unidentified traffic is refused{% else %}No, unidentified traffic is profiled by IP address{% endif %}</td></tr>
+<tr><th>Active sessions</th><td>{{ st.active_sessions }} portal, {{ st.bound_connections }} authenticated proxy connections</td></tr>
+<tr><th>Requests</th><td>{{ st.requests_verified }} verified, {{ st.requests_unverified }} not verified</td></tr>
+<tr><th>Sign-ins</th><td>{{ st.auth_success }} proxy logins, {{ st.signins }} portal sign-ins, {{ st.signouts }} sign-outs</td></tr>
+<tr><th>Failures</th><td>{% if st.auth_failures or st.signin_failures %}<span class="bad">{{ st.auth_failures }} proxy, {{ st.signin_failures }} portal</span>{% else %}None{% endif %}; {{ st.lockouts }} lockouts{% if st.locked %}, <b>{{ st.locked }} locked now</b>{% endif %}</td></tr>
+<tr><th>Identity headers ignored</th><td>{% if st.identity_headers_ignored %}<span class="bad">{{ st.identity_headers_ignored }}</span> requests tried to send their own identity <a href="/events?reason=IDENTITY_HEADER_IGNORED">events</a>{% else %}None{% endif %}</td></tr>
+</table>
+<table class="kv">
+<tr><th>User behaviour analytics</th><td>{% if uc.enabled %}<span class="ok">On</span>{% else %}<span class="muted">Off</span>{% endif %} &middot; <a href="/users/intel">User intelligence</a></td></tr>
+<tr><th>Profiles</th><td>{{ us.profiles }} ({{ us.verified }} verified, {{ us.unverified }} by IP address), {{ us.learning }} still learning</td></tr>
+<tr><th>High or critical risk</th><td>{% if us.high_risk %}<a href="/users/intel?level=high">{{ us.levels.high }} high</a>, <a href="/users/intel?level=critical">{{ us.levels.critical }} critical</a>{% else %}None{% endif %}</td></tr>
+<tr><th>Anomalies (24 hours)</th><td>{{ us.anomalies_24h }}</td></tr>
+<tr><th>Learning period</th><td>{{ uc.min_baseline_days }} day{{ '' if uc.min_baseline_days == 1 else 's' }} and {{ uc.min_baseline_events }} requests, baseline of {{ uc.baseline_days }} days</td></tr>
+<tr><th>Thresholds</th><td>Anomaly z-score {{ uc.anomaly_threshold }}, alert at {{ uc.alert_score }}, block at {{ uc.block_score or "never" }}, review at risk {{ uc.review_risk or "never" }}, drift {{ uc.drift_threshold }}</td></tr>
+<tr><th>Privacy</th><td>Kept {{ uc.retention_days }} days; {% if uc.require_justification %}a reason is required to open a profile{% else %}no reason required to open a profile{% endif %}; {% if uc.pseudonymize_lists %}lists show pseudonyms{% else %}lists show names{% endif %}</td></tr>
+</table>
+</div>
+<h4>Signed-in users</h4>
+<div class="scroll"><table><tr><th>Kind</th><th>User</th><th>Department</th><th>IP address</th><th>Device</th><th>Verified</th><th>Expires</th><th></th></tr>
+{% for r in idn.sessions %}<tr><td>{{ "Portal" if r.kind == "portal" else "Proxy login" }}{% if r.connections %} <small>({{ r.connections }} conn.)</small>{% endif %}</td>
+<td>{% if r.profile %}<a href="/users/intel/{{ r.profile | urlencode }}">{{ r.whoami or r.username or r.email }}</a>{% else %}{{ r.whoami or r.username or r.email or "-" }}{% endif %}{% if r.auth_method %} <small>{{ r.auth_method | replace("_", " ") }}</small>{% endif %}</td>
+<td>{{ r.department or "" }}</td><td class="mono">{{ r.ip }}</td><td class="mono"><small>{{ r.hostname or r.device_id or "" }}</small></td>
+<td class="mono nowrap">{{ r.verified_at | when if r.verified_at else "-" }}</td><td class="mono nowrap">{{ r.expires | when if r.expires else "-" }}</td>
+<td>{% if r.kind == "portal" %}<form method="post" action="/settings/identity/signout"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="ip" value="{{ r.ip }}"><button class="danger">Sign out</button></form>{% endif %}</td></tr>
+{% else %}<tr><td colspan="8" class="empty">Nobody is signed in{% if st.proxy_auth == "off" and not st.portal_login %}. Turn on <code>dual.identity.proxy_auth</code> or <code>dual.identity.portal_login</code> in <code>config.yaml</code> to verify users{% endif %}.</td></tr>{% endfor %}</table></div>
+<h4>Identity audit log</h4>
+<div class="scroll"><table><tr><th>Time</th><th>Action</th><th>User</th><th>Source</th><th>Outcome</th><th>Details</th></tr>
+{% for a in idn.audit %}<tr><td class="mono nowrap">{{ a.ts | when }}</td><td>{{ a.action | replace("_", " ") }}</td><td>{{ a.user or "-" }}</td><td class="mono">{{ a.src or "" }}</td>
+<td><span class="{{ 'ok' if a.outcome == 'success' else 'bad' }}">{{ a.outcome }}</span></td>
+<td><small>{% for k, v in a.items() if k not in ("ts", "action", "user", "src", "outcome") %}{{ k | replace("_", " ") }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}</small></td></tr>
+{% else %}<tr><td colspan="6" class="empty">No sign-ins or identity changes yet.</td></tr>{% endfor %}</table></div>
+
+<form method="post" action="/settings">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<h3>Inspection mode</h3>
+<label><select name="mode">{% for m in modes %}<option value="{{ m }}" {% if m == mode %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></label>
+<p><b>rules</b>: the DLP engine (built-in detectors, Presidio, terms) plus your custom patterns, then the policy decides. No AI.<br>
+<b>dual_strict</b>: the DLP engine and your custom patterns, plus Gemma AI. Both have to succeed. Their findings get correlated,
+disagreements follow the policy (review by default), and any engine failure blocks the request.</p>
+<h3>Enforcement</h3>
+<label><input type="checkbox" name="monitor_only" {% if monitor %}checked{% endif %}> <b>Monitor only</b>: inspect, log and alert, but never mask or block (for a trial period)</label>
+<h3 id="ai">AI engine (Engine B)</h3>
+<label><input type="checkbox" name="enabled" {% if gemma.enabled %}checked{% endif %}> Enabled</label>
+<label>Provider <select name="provider">
+<optgroup label="Local (data stays on your network)">{% for p in providers if p.kind == "local" %}<option value="{{ p.id }}" {% if p.id == gemma.provider %}selected{% endif %}>{{ p.label }}</option>{% endfor %}</optgroup>
+<optgroup label="Cloud (data leaves your network)">{% for p in providers if p.kind == "cloud" %}<option value="{{ p.id }}" {% if p.id == gemma.provider %}selected{% endif %}>{{ p.label }}</option>{% endfor %}</optgroup>
+<optgroup label="Other">{% for p in providers if p.kind not in ("local", "cloud") %}<option value="{{ p.id }}" {% if p.id == gemma.provider %}selected{% endif %}>{{ p.label }}</option>{% endfor %}</optgroup>
+</select></label>
+<label>Base URL <input type="text" name="base_url" value="{{ base_url }}" placeholder="{{ spec.base_url or 'https://your-endpoint/v1' }} (provider default)"></label>
+<label>Model <input type="text" name="model" value="{{ gemma.model }}" list="models" placeholder="{{ spec.default_model }}"></label>
+{% if models %}<datalist id="models">{% for m in models %}<option value="{{ m }}">{% endfor %}</datalist>
+<p><small>Available: {{ models | join(", ") }}</small></p>{% endif %}
+{% if spec.hint %}<p><small>{{ spec.label }}: {{ spec.hint }}</small></p>{% endif %}
+<label>API key <input type="password" name="api_key" placeholder="{% if has_key %}•••••• (stored; leave blank to keep){% else %}not set{% endif %}" autocomplete="off"></label>
+{% if has_key %}<label><input type="checkbox" name="clear_key"> Remove stored key</label>{% endif %}
+<label>Timeout (s) <input type="number" step="1" min="1" max="300" name="timeout" value="{{ gemma.timeout }}"></label>
+<label><input type="checkbox" name="json_mode" {% if gemma.json_mode %}checked{% endif %}> Request JSON response format (turn off if the provider rejects <code>response_format</code>)</label>
+<label><input type="checkbox" name="allow_external" {% if gemma.allow_external_ai_runtime %}checked{% endif %}> Allow a cloud or other non-local AI provider</label>
+<label><input type="checkbox" name="acknowledge" {% if gemma.allow_external_ai_runtime %}checked{% endif %}> I understand inspected request content will be sent to that third party</label>
+<button>Save</button>
+</form>
+<form method="post" action="/settings/test"><input type="hidden" name="csrf" value="{{ session.csrf }}"><p><button class="quiet">Test connection</button></p></form>
+<form method="post" action="/settings/models"><input type="hidden" name="csrf" value="{{ session.csrf }}"><p><button class="quiet">Load models from provider</button> <small>(save the provider first)</small></p></form>
+<p>Policy-aware AI, behaviour analytics, user confirmations and learning are on the <a href="/intelligence">AI &amp; Learning</a> page.</p>
+<p>Settings are stored encrypted in <code>data/settings.enc</code>.</p>
+<h3>Automatic client setup (whole network)</h3>
+{% if pac_base %}
+<p>Proxy auto-config: <code>{{ pac_base }}/proxy.pac</code> (also <code>/wpad.dat</code>) &middot; CA certificate: <code>{{ pac_base }}/ca.cer</code></p>
+<p>One PC: run this in PowerShell as Administrator. It downloads <code>setup.ps1</code> over plain HTTP, so it only runs
+the script if its SHA-256 matches. The script then checks the CA certificate and the notification agent before installing either.
+Copy the command from this page, over the console's trusted connection. Don't take it from an email or chat, where a third party could have altered it:</p>
+<pre style="white-space:pre-wrap;word-break:break-all"><code>{{ pac_setup }}</code></pre>
+<p>Undo: <code>irm {{ pac_base }}/remove.ps1 | iex</code>. The command changes whenever the CA or the proxy address does. If
+it reports an integrity failure on a client that reaches the proxy by a different address, set <code>proxy.public_host</code>.</p>
+<p>All PCs: in Group Policy, set <i>Use automatic configuration script</i> to the PAC URL and import <code>ca.cer</code> into
+<i>Trusted Root Certification Authorities</i>. Or publish it via DHCP option 252 or DNS <code>wpad</code>. See the README.</p>
+{% else %}
+<p>The auto-setup server isn't running. It starts with the proxy, and <code>proxy.pac_port</code> = 0 turns it off.</p>
+{% endif %}
+<p>Who can use the proxy: {% if trusted %}computers in <b>{{ trusted | join(", ") }}</b> without a password{% if token_set %}, others with the proxy token{% endif %}{% elif token_set %}anyone with the proxy token (browsers will prompt for it){% else %}this PC only{% endif %}.
+Set <code>proxy.trusted_networks</code> in <code>config.yaml</code> so office PCs don't need a password.</p>
+{% endblock %}

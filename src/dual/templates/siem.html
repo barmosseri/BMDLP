@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block body %}
+<h2>SIEM integration</h2>
+{% if msg %}<div class="msg">{{ msg }}</div>{% endif %}
+<p class="lede">Stream DLP decisions, the audit trail and the app's own warnings to whatever SIEM you run. You can send to
+several at once, and each one gets its own filters. Every platform below has a built-in connector that speaks its own
+intake API, so there's nothing to install on the SIEM side beyond an input or a token.</p>
+<p class="lede">Events go out in the background and never slow traffic down. They carry metadata only, never the values
+that were detected.</p>
+
+<h3>Threat timeline</h3>
+<p class="hint">Flagged requests in the last 24 hours, from the events held in memory. Click a bar for the events.</p>
+<div class="chart wide">{{ sp.timeline }}</div>
+<div class="two">
+<div><h3>Event correlation</h3>
+{% if sp.correlation %}<table><tr><th>Who</th><th class="num">Flagged</th><th>Destinations</th><th>Data</th><th>Last</th></tr>
+{% for c in sp.correlation %}<tr><td><a href="{{ c.href }}">{{ c.name }}</a>{% if c.ip and c.ip != c.name %}<br><small class="mono">{{ c.ip }}</small>{% endif %}</td><td class="num">{{ c.events }}</td><td><small>{{ c.destinations | sort | join(", ") }}</small></td><td><small>{{ c.classes | sort | join(", ") }}</small></td><td class="mono nowrap">{{ c.last | when }}</td></tr>{% endfor %}</table>
+<p class="hint">People or machines with more than one flagged request, most destinations first. Several destinations in a short time can mean data is being spread out.</p>
+{% else %}<p class="empty">No user or machine has more than one flagged request in memory.</p>{% endif %}</div>
+<div><h3>Data flow</h3>
+<table><tr><th>Channel</th><th>Destination type</th><th class="num">Events</th><th class="num">Flagged</th><th class="num">Volume</th></tr>
+{% for r in sp.flows %}<tr><td><a href="{{ r.href }}">{{ r.channel }}</a></td><td>{{ r.app_category | replace("_", " ") }}</td><td class="num">{{ r.actions.values() | sum }}</td><td class="num">{{ (r.actions.values() | sum) - r.actions.get("allow", 0) }}</td><td class="num">{{ r.bytes | bytes }}</td></tr>
+{% else %}<tr><td colspan="5" class="empty">No events in memory.</td></tr>{% endfor %}</table>
+<p class="hint">Forwarded to SIEM: {% for d, c in sp.forwarded.items() %}{{ names.get(d, d) }} {{ c.get("ok", 0) }} ok, {{ c.get("failed", 0) }} failed{% if not loop.last %}; {% endif %}{% else %}nothing recorded yet{% endfor %}.</p></div>
+</div>
+
+<h3>Destinations</h3>
+{% if dests %}
+<div class="scroll"><table>
+<tr><th>Name</th><th>Platform</th><th>Sends via</th><th>Status</th><th class="num">Sent</th><th class="num">Failed</th><th class="num">Queued</th><th>Last error</th><th></th></tr>
+{% for d in dests %}{% set p = platforms[d.platform] %}
+<tr>
+<td><b>{{ d.name }}</b></td>
+<td class="nowrap">{{ p.label }}</td>
+<td>{% if d.transport == "http" %}{{ p.intake }}{% else %}{{ d.transport | upper }} syslog, {{ d.format | upper }} &rarr; <span class="mono">{{ d.host }}:{{ d.port }}</span>{% endif %}</td>
+<td>{% if d.enabled %}<span class="ok">on</span>{% else %}<span class="muted">off</span>{% endif %}</td>
+<td class="num">{{ d.status.sent }}</td>
+<td class="num">{% if d.status.failed %}<span class="bad">{{ d.status.failed }}</span>{% else %}0{% endif %}</td>
+<td class="num">{{ d.status.queued }}</td>
+<td class="break">{% if d.status.last_error %}<span class="bad">{{ d.status.last_error }}</span>{% endif %}</td>
+<td class="row-actions nowrap">
+<a href="/siem?edit={{ d.id }}">Edit</a>
+<form method="post" action="/siem/test"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="id" value="{{ d.id }}"><button class="quiet">Send test</button></form>
+<form method="post" action="/siem/destination/delete"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="id" value="{{ d.id }}"><button class="danger">Remove</button></form>
+</td>
+</tr>{% endfor %}
+</table></div>
+<p><small>The test event goes out with the saved settings, even if the destination is switched off.</small></p>
+{% else %}
+<p class="empty">Nothing set up yet. Pick your SIEM below.</p>
+{% endif %}
+
+{% if form %}
+<h3>{% if form.id %}Edit {{ form.name }}{% else %}New {{ platform.label }} destination{% endif %}</h3>
+<p><small>{{ platform.label }} &middot; {{ platform.intake }}. Secrets are stored encrypted and never shown again. Leave them blank to keep what's saved.</small></p>
+<form method="post" action="/siem/destination">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<input type="hidden" name="id" value="{{ form.id }}">
+<input type="hidden" name="platform" value="{{ platform.key }}">
+<label>Name <input type="text" name="name" value="{{ form.name }}" placeholder="{{ platform.label }}"></label>
+<label><input type="checkbox" name="enabled" {% if form.enabled %}checked{% endif %}> <b>Send events to this destination</b></label>
+
+{% for f in platform.fields %}
+{% set when = (" (syslog only)" if f.when == "syslog" else " (HTTP only)" if f.when == "http" else "") %}
+{% if f.kind == "checkbox" %}
+<label><input type="checkbox" name="{{ f.key }}" {% if form[f.key] %}checked{% endif %}> {{ f.label }}{{ when }}</label>
+{% elif f.kind == "select" %}
+<label>{{ f.label }}{{ when }} <select name="{{ f.key }}">{% for v, label in f.options %}<option value="{{ v }}" {% if form[f.key] == v %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+{% elif f.kind == "secret" %}
+<label>{{ f.label }}{{ when }} <input type="password" name="{{ f.key }}" autocomplete="off" placeholder="{% if form.has_secret[f.key] %}saved (leave blank to keep it){% else %}{{ f.placeholder or 'not set' }}{% endif %}">{% if f.help %}<span class="hint">{{ f.help }}</span>{% endif %}</label>
+{% if form.has_secret[f.key] %}<label class="inline"><input type="checkbox" name="clear_{{ f.key }}"> Remove the saved value</label>{% endif %}
+{% else %}
+<label>{{ f.label }}{{ when }} <input type="{{ 'number' if f.kind == 'number' else 'text' }}" name="{{ f.key }}" value="{{ form[f.key] }}" placeholder="{{ f.placeholder }}">{% if f.help %}<span class="hint">{{ f.help }}</span>{% endif %}</label>
+{% endif %}
+{% endfor %}
+
+<h3>What to send</h3>
+<p>DLP decisions:
+{% for a in decision_actions %}<label class="inline"><input type="checkbox" name="decision_actions" value="{{ a }}" {% if a in form.decision_actions %}checked{% endif %}> <span class="a a-{{ a }}">{{ a }}</span></label>{% endfor %}</p>
+<label><input type="checkbox" name="include_clean" {% if form.include_clean %}checked{% endif %}> Also send "allow" decisions with nothing found. That's every inspected request, so expect a lot of volume.</label>
+<label><input type="checkbox" name="audit" {% if form.audit %}checked{% endif %}> Audit trail: logins, configuration changes, user confirmations and exception requests</label>
+<label><input type="checkbox" name="system" {% if form.system %}checked{% endif %}> The app's own log, from level
+<select name="system_level" class="fit">{% for l in levels %}<option {% if form.system_level == l %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></label>
+<div class="actions"><button>Save</button> <a href="/siem">Cancel</a></div>
+</form>
+
+<h3>What {{ platform.label }} will receive</h3>
+<pre>{{ preview }}</pre>
+
+<h3>Setting up {{ platform.label }}</h3>
+<ol class="guide">
+{% if platform.key == "splunk" %}
+<li>In Splunk go to Settings &rarr; Data inputs &rarr; <b>HTTP Event Collector</b> &rarr; New Token. Allow the index you want (say <code>dlp</code>).</li>
+<li>Under Global Settings make sure All Tokens is enabled, and note the port (8088 by default) and whether SSL is on.</li>
+<li>Paste the base URL and the token above. On Splunk Cloud the URL looks like <code>https://http-inputs-&lt;stack&gt;.splunkcloud.com</code>.</li>
+<li>Save, press <b>Send test</b>, then search <code>sourcetype="iai:itc:dlp" event_id=TEST</code>. Each event is JSON, so fields like <code>action</code>, <code>usrName</code>, <code>entityTypes</code> and <code>reasons</code> are extracted on their own.</li>
+{% elif platform.key == "sentinel" %}
+<li>In Entra ID, register an app (App registrations &rarr; New registration) and give it a client secret. Note the tenant ID and client ID.</li>
+<li>In Azure Monitor create a <b>data collection endpoint</b> in your workspace's region and copy its Logs ingestion URL.</li>
+<li>In the Log Analytics workspace behind Sentinel go to Tables &rarr; Create &rarr; <b>New custom log (DCR-based)</b>. Call it <code>IAIITCDLP</code>, create a new data collection rule, and use the JSON above as the sample. The schema is at the bottom of this page if you'd rather deploy it with ARM or the CLI.</li>
+<li>Open the new DCR, switch to JSON view and copy its <code>immutableId</code>. The stream name is <code>Custom-IAIITCDLP_CL</code>.</li>
+<li>On the DCR, open Access control (IAM) and give the app the <b>Monitoring Metrics Publisher</b> role.</li>
+<li>Role assignments take a few minutes. Then press <b>Send test</b> and run <code>IAIITCDLP_CL | where EventId == "TEST"</code>.</li>
+<li>Prefer CEF? Add an <b>ArcSight</b> or <b>Other SIEM</b> destination instead and point it at a Linux forwarder running the Azure Monitor Agent with the "Common Event Format (CEF) via AMA" connector. Events land in <code>CommonSecurityLog</code>.</li>
+{% elif platform.key == "elastic" %}
+<li>In Kibana go to Stack Management &rarr; <b>API keys</b> &rarr; Create. Give it <code>create_doc</code> and <code>auto_configure</code> on <code>logs-iai_itc_dlp-*</code> and paste the encoded key above.</li>
+<li>The default target, <code>logs-iai_itc_dlp-default</code>, matches Elastic's built-in <code>logs-*-*</code> template, so there's no mapping to set up. Fields follow ECS: <code>source.ip</code>, <code>user.name</code>, <code>destination.address</code>, <code>event.code</code>, <code>event.action</code>. Everything DLP-specific sits under <code>dlp.*</code>.</li>
+<li>On OpenSearch, use <code>user:password</code> for a user that can write the index, and a plain index name if there's no data stream template.</li>
+<li>Press <b>Send test</b>, then look for <code>event.code: TEST</code> in Discover.</li>
+{% elif platform.key == "qradar" %}
+<li>Admin &rarr; Log Sources (Log Source Management app) &rarr; <b>New Log Source</b>.</li>
+<li>Log Source Type: <b>Universal LEEF</b> (format LEEF) or <b>Universal CEF</b> (format CEF).</li>
+<li>Protocol: <b>Syslog</b> (UDP/TCP 514), <b>TLS Syslog</b> (pick a port such as 6514 and upload or generate the certificate) or <b>HTTP Receiver</b> (HTTPS, e.g. port 12469).</li>
+<li>Log Source Identifier: <code>{{ hostname }}</code> (the host name in the syslog header) or this server's IP.</li>
+<li>Save, deploy changes, press <b>Send test</b> and look for event ID <code>TEST</code> in Log Activity.</li>
+<li>Optional: in the DSM Editor, map the event IDs (<code>DLP_BLOCK</code>, <code>DLP_REVIEW</code>, <code>AUDIT_LOGIN</code>, <code>SYSTEM_ERROR</code>, &hellip;) to QIDs and the
+custom properties (<code>action</code>, <code>entityTypes</code>, <code>reasons</code>, <code>dhost</code>, <code>caseId</code>). Then you can write rules like
+"5 DLP_BLOCK from the same source in 10 minutes".</li>
+{% elif platform.key == "arcsight" %}
+<li>Install a SmartConnector of type <b>Syslog Daemon</b> (UDP or TCP) or <b>Syslog NG Daemon</b> (TLS) and note the port it listens on.</li>
+<li>Point the host and port above at the connector. CEF is parsed natively: device vendor <code>DualIntelligence</code>, product <code>DLP</code>, and the extra fields arrive in <code>cs1</code> through <code>cs6</code> with their labels.</li>
+<li>Press <b>Send test</b> and look for Device Event Class ID <code>TEST</code>.</li>
+{% elif platform.key == "logrhythm" %}
+<li>On the System Monitor agent that will collect the logs, enable its syslog server (agent properties &rarr; Syslog and Flat File Settings) on UDP or TCP 514.</li>
+<li>Point the host above at that agent. The first event creates a pending log source for <code>{{ hostname }}</code>; accept it and give it an MPE policy that parses the format you picked. CEF is the easiest place to start.</li>
+<li>Press <b>Send test</b> and search for <code>TEST</code> in the Web Console.</li>
+{% elif platform.key == "wazuh" %}
+<li>On the Wazuh manager, add a syslog listener to <code>ossec.conf</code> and restart it:
+<pre>&lt;remote&gt;
+  &lt;connection&gt;syslog&lt;/connection&gt;
+  &lt;port&gt;514&lt;/port&gt;
+  &lt;protocol&gt;tcp&lt;/protocol&gt;
+  &lt;allowed-ips&gt;PROXY_IP/32&lt;/allowed-ips&gt;
+&lt;/remote&gt;</pre></li>
+<li>Events go out as plain JSON lines with no syslog header, so Wazuh's built-in JSON decoder picks up every field (<code>event_id</code>, <code>action</code>, <code>src</code>, <code>usrName</code>, &hellip;).</li>
+<li>Wazuh only keeps events that match a rule. Add some to <code>local_rules.xml</code>, for example:
+<pre>&lt;group name="iai_itc_dlp,"&gt;
+  &lt;rule id="100500" level="3"&gt;
+    &lt;decoded_as&gt;json&lt;/decoded_as&gt;
+    &lt;field name="product"&gt;^DLP$&lt;/field&gt;
+    &lt;description&gt;IAI ITC DLP: $(event_id)&lt;/description&gt;
+  &lt;/rule&gt;
+  &lt;rule id="100501" level="10"&gt;
+    &lt;if_sid&gt;100500&lt;/if_sid&gt;
+    &lt;field name="event_id"&gt;^DLP_BLOCK$&lt;/field&gt;
+    &lt;description&gt;IAI ITC DLP blocked a request from $(src)&lt;/description&gt;
+  &lt;/rule&gt;
+&lt;/group&gt;</pre></li>
+<li>Press <b>Send test</b> and look for rule 100500 in the Threat Hunting view.</li>
+{% elif platform.key == "graylog" %}
+<li>System &rarr; Inputs &rarr; launch a <b>GELF HTTP</b> input (port 12201 by default).</li>
+<li>Paste its URL above, ending in <code>/gelf</code>. Every field becomes a Graylog field: <code>event_id</code>, <code>action</code>, <code>src</code>, <code>usrName</code>, <code>entityTypes</code>, and so on.</li>
+<li>Press <b>Send test</b> and search for <code>event_id:TEST</code>.</li>
+{% elif platform.key == "datadog" %}
+<li>Create an API key under Organization Settings &rarr; <b>API Keys</b>.</li>
+<li>Pick the site that matches your Datadog URL: <code>app.datadoghq.eu</code> means <code>datadoghq.eu</code>, and so on.</li>
+<li>Press <b>Send test</b> and search Logs for <code>source:iai-itc-dlp @event_id:TEST</code>. Every field arrives as an attribute, and the status follows the severity.</li>
+{% elif platform.key == "sumo" %}
+<li>Manage Data &rarr; Collection &rarr; add an <b>HTTP Logs &amp; Metrics</b> source to a hosted collector.</li>
+<li>Copy the source URL above. It contains the source's token, so it's stored like a password.</li>
+<li>Press <b>Send test</b> and search <code>_sourceCategory=security/dlp | json auto | where event_id = "TEST"</code>.</li>
+{% elif platform.key == "chronicle" %}
+<li>In Google SecOps go to SIEM Settings &rarr; Feeds &rarr; Add new, source type <b>Webhook</b>. Choose the log type you parse these events with.</li>
+<li>Generate the feed's secret key and copy the endpoint URL.</li>
+<li>In the Google Cloud console create an API key limited to the Chronicle API.</li>
+<li>Paste all three above, press <b>Send test</b> and check the feed's status. Each request carries one JSON event.</li>
+{% else %}
+<li>Syslog follows RFC 5424 with facility local0, app name <code>didlp</code>, the host name <code>{{ hostname }}</code> and the event ID as MSGID. Messages are newline-framed over TCP and TLS.</li>
+<li>Pick the format your SIEM parses best. CEF and LEEF work almost everywhere, and JSON suits anything with a JSON parser.</li>
+<li>HTTP posts one event per request, with <code>Content-Type: application/json</code> for JSON and <code>text/plain</code> otherwise.</li>
+<li>Press <b>Send test</b> and look for event ID <code>TEST</code>.</li>
+{% endif %}
+</ol>
+{% if platform.key == "sentinel" %}
+<details><summary>Custom table schema (<code>IAIITCDLP_CL</code>)</summary><pre>{{ sentinel_schema }}</pre></details>
+{% endif %}
+
+{% else %}
+<h3>Add a destination</h3>
+<div class="picker">
+{% for p in platforms.values() %}<a href="/siem?new={{ p.key }}"><b>{{ p.label }}</b><small>{{ p.intake }}</small></a>{% endfor %}
+</div>
+{% endif %}
+
+<h3>Recent tests and errors</h3>
+<div class="scroll"><table><tr><th>Time</th><th>Destination</th><th>Event</th><th>Result</th></tr>
+{% for h in history %}<tr><td class="mono nowrap">{{ h.ts | when }}</td><td>{{ names.get(h.dest, "(removed)") }}</td><td>{{ h.event_id }}</td><td class="break">{% if h.ok %}{{ h.detail }}{% else %}<span class="bad">{{ h.detail }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="4" class="empty">None</td></tr>{% endfor %}</table></div>
+{% endblock %}

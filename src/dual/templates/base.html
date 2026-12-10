@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}IAI ITC DLP{% endblock %}</title>
+{% block head %}{% endblock %}
+<style>
+/* Direction: a redaction-review desk. Ink on paper, square corners like redaction bars,
+   a reviewer's highlighter for focus and "needs review". Bahnschrift (Windows' bundled DIN)
+   for an instrument-panel feel without a CDN; a mono face for machine values. */
+:root{
+  --ink:#121212;--paper:#fff;--graphite:#5a5a5a;--rule:#d4d4d4;--wash:#f3f3f3;
+  --hl:#ffe14d;--red:#c8102e;--orange:#e0670b;--green:#2e6b3f;
+  --ui:Bahnschrift,"DIN Alternate","Roboto Condensed","Arial Narrow",sans-serif;
+  --mono:"Cascadia Mono",Consolas,"Liberation Mono",monospace;
+  --s1:4px;--s2:8px;--s3:12px;--s4:16px;--s5:24px;--s6:40px;
+}
+*{box-sizing:border-box}
+html{font-size:15px}
+body{margin:0;font-family:var(--ui);color:var(--ink);background:var(--paper);line-height:1.45;font-variant-numeric:tabular-nums}
+a{color:var(--ink);text-decoration-thickness:1px;text-underline-offset:3px}
+a:hover{background:var(--hl)}
+code,pre,.mono{font-family:var(--mono);font-size:.86rem}
+code{background:var(--wash);padding:0 var(--s1)}
+pre{background:var(--wash);border-left:4px solid var(--ink);padding:var(--s3);white-space:pre-wrap;word-break:break-all;margin:var(--s3) 0}
+small,.muted{color:var(--graphite)}
+p{max-width:78ch}
+
+/* frame: left rail + content */
+.frame{display:grid;grid-template-columns:13rem 1fr;min-height:100vh}
+.rail{background:var(--ink);color:var(--paper);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto}
+.rail .brand{padding:var(--s4);font-weight:700;letter-spacing:.02em;line-height:1.15;border-bottom:1px solid #333}
+.rail .brand span{display:block;font-weight:400;font-size:.8rem;color:#aaa;letter-spacing:.08em;text-transform:uppercase}
+.rail nav{display:flex;flex-direction:column;padding:var(--s2) 0}
+.rail nav a{color:var(--paper);text-decoration:none;padding:var(--s2) var(--s4);border-left:4px solid transparent}
+.rail nav a:hover{background:#2a2a2a}
+.rail nav a.on{background:var(--hl);color:var(--ink);border-left-color:var(--hl);font-weight:700}
+.rail nav a.sub{padding:var(--s1) var(--s4) var(--s1) calc(var(--s4) * 2);font-size:.9rem;color:#ccc}
+.rail nav a.sub.on{color:var(--ink)}
+.rail .foot{margin-top:auto;padding:var(--s4);border-top:1px solid #333;font-size:.85rem;color:#bbb}
+.rail .foot b{color:var(--paper)}
+.rail .foot .mon{display:block;margin:var(--s2) 0;background:var(--hl);color:var(--ink);padding:var(--s1) var(--s2);font-weight:700}
+.rail .foot button{margin-top:var(--s3);width:100%;background:transparent;color:var(--paper);border-color:#555}
+.rail .foot button:hover{background:#2a2a2a}
+.copy{margin:var(--s3) 0 0;font-size:.8rem;color:#888}
+.copy a,.copy a:hover{color:inherit;text-decoration:none;background:none}
+main.solo .copy{margin-top:var(--s5);text-align:center}
+main{padding:var(--s5) var(--s6) var(--s6);max-width:1320px;min-width:0}
+main.solo{max-width:26rem;margin:12vh auto 0;padding:var(--s5)}
+
+/* type */
+h1,h2{font-size:1.75rem;font-weight:700;margin:0 0 var(--s4);letter-spacing:-.01em}
+h3{font-size:.8rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em;margin:var(--s6) 0 var(--s3);padding-bottom:var(--s1);border-bottom:2px solid var(--ink)}
+.lede{color:var(--graphite);margin-top:calc(-1 * var(--s2))}
+.jump{font-size:.9rem}.jump a{margin-right:var(--s3)}
+
+/* tables: horizontal rules only, dense */
+table{border-collapse:collapse;width:100%;margin:var(--s2) 0}
+th,td{padding:var(--s2) var(--s3) var(--s2) 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--rule)}
+th{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--graphite);border-bottom:2px solid var(--ink);white-space:nowrap}
+tr:hover td{background:#fafafa}
+table.kv th{width:12rem;text-transform:none;letter-spacing:0;font-size:.9rem;border-bottom:1px solid var(--rule);color:var(--graphite);font-weight:400}
+td.num,th.num{text-align:right;width:1%;white-space:nowrap;padding-left:var(--s4)}
+.scroll{overflow-x:auto;margin:var(--s2) 0}
+.scroll table{margin:0}
+td.reasons{font-family:var(--mono);font-size:.8rem;min-width:14rem}
+td.reasons span{display:block}
+td.reasons small{display:block;font-family:var(--ui)}
+.empty{color:var(--graphite)}
+
+/* decision chips */
+.a{display:inline-block;padding:0 var(--s2);font-weight:700;font-size:.8rem;text-transform:uppercase;letter-spacing:.05em;line-height:1.6;border:1px solid transparent;white-space:nowrap}
+.a-allow{color:var(--green);border-color:var(--green)}
+.a-alert{color:var(--red);border-color:var(--red)}
+.a-warn{background:var(--orange);color:var(--ink)}
+.a-mask{background:var(--ink);color:var(--paper)}
+.a-review{background:var(--hl);color:var(--ink);border-color:var(--ink)}
+.a-block{background:var(--red);color:var(--paper)}
+.bad{color:var(--red);font-weight:700}
+.ok{color:var(--green);font-weight:700}
+
+/* numbers that matter */
+.stats{display:flex;flex-wrap:wrap;gap:0 var(--s6);border-top:2px solid var(--ink);border-bottom:1px solid var(--rule);margin:0 0 var(--s4)}
+.stats.lead{display:grid;gap:0 var(--s5);grid-template-columns:repeat(auto-fit,minmax(6.5rem,1fr))}
+.stat{padding:var(--s3) 0;min-width:6rem}
+.stat b{display:block;font-size:2rem;font-weight:700;line-height:1.1}
+.stat span{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--graphite)}
+.stats.lead .stat b{font-size:2.6rem}
+.stat.hot b{color:var(--red)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(18rem,1fr));gap:0 var(--s6)}
+
+/* notices */
+.msg,.warn{padding:var(--s3) var(--s4);margin:var(--s3) 0;max-width:78ch}
+.msg{background:var(--hl);border-left:6px solid var(--ink)}
+.warn{background:#fff;border:1px solid var(--red);border-left:6px solid var(--red)}
+
+/* forms */
+label{display:block;margin:var(--s3) 0}
+input[type=text],input[type=password],input[type=number],select,textarea{
+  font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--graphite);border-radius:0;
+  padding:var(--s1) var(--s2);width:28rem;max-width:100%;display:block;margin-top:var(--s1)}
+textarea,input.wide{width:100%;font-family:var(--mono);font-size:.86rem}
+input.n{width:6rem;display:inline-block;margin:0 var(--s1)}
+select.fit,input.fit{width:auto;display:inline-block;margin:0 var(--s1)}
+input[type=checkbox],input[type=radio]{accent-color:var(--ink);width:1rem;height:1rem;vertical-align:-2px;margin:0 var(--s2) 0 0}
+label.inline{display:inline-block;margin:0 var(--s4) var(--s2) 0}
+.hint{display:block;font-size:.85rem;color:var(--graphite);margin-top:var(--s1)}
+button{font:inherit;font-weight:700;cursor:pointer;background:var(--ink);color:var(--paper);border:1px solid var(--ink);border-radius:0;padding:var(--s1) var(--s4)}
+button:hover{background:#333}
+button.quiet{background:var(--paper);color:var(--ink)}
+button.quiet:hover{background:var(--hl)}
+button.danger{background:var(--paper);color:var(--red);border-color:var(--red)}
+button.danger:hover{background:var(--red);color:var(--paper)}
+.actions{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;margin:var(--s3) 0}
+.actions small{margin-left:var(--s1)}
+form.inline{display:inline}
+.row-actions a,.row-actions form{display:block;margin:0 0 var(--s1)}
+.row-actions button{padding:0 var(--s2);font-size:.85rem}
+:focus-visible{outline:3px solid var(--hl);outline-offset:0;box-shadow:0 0 0 5px var(--ink)}
+.break{overflow-wrap:anywhere}
+.nowrap{white-space:nowrap}
+.dest{overflow-wrap:break-word;max-width:22rem}
+.picker{display:grid;grid-template-columns:repeat(auto-fill,minmax(14rem,1fr));gap:var(--s2);margin:var(--s3) 0}
+.picker a{display:block;border:1px solid var(--rule);padding:var(--s3);color:var(--ink);text-decoration:none}
+.picker a:hover{border-color:var(--ink);background:var(--hl)}
+.picker b{display:block}
+.guide li{margin:0 0 var(--s2)}
+.stat b.mono{font-size:1.25rem;line-height:1.75}
+.stats.lead .stat b.mono{font-size:1.25rem}
+
+/* traffic charts (server-rendered SVG) */
+.tbar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s5);margin:0 0 var(--s3)}
+.seg{display:inline-flex;border:1px solid var(--ink)}
+.seg a{padding:var(--s1) var(--s3);text-decoration:none;font-size:.9rem}
+.seg a+a{border-left:1px solid var(--ink)}
+.seg a.on{background:var(--ink);color:var(--paper)}
+.legend{display:flex;flex-wrap:wrap;gap:var(--s1) var(--s4);font-size:.85rem;color:var(--graphite);margin:0 0 var(--s2)}
+.legend i{display:inline-block;width:.8rem;height:.8rem;margin-right:var(--s1);vertical-align:-1px}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(24rem,1fr));gap:var(--s4) var(--s6)}
+.chart{margin:0 0 var(--s4);min-width:0}
+.chart h4{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--graphite);margin:var(--s3) 0 var(--s2)}
+.chart svg{display:block;width:100%;height:auto;max-height:22rem}
+.chart svg g:hover rect,.chart svg circle:hover{opacity:.75}
+.chart svg a:hover rect,.chart svg a:hover path{opacity:.75}
+.chart svg a:hover{background:none}
+
+/* analytics layout */
+.head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s2) var(--s4)}
+.head h2{margin-bottom:var(--s2)}
+.live{font-size:.8rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--green)}
+.live i{display:inline-block;width:.6rem;height:.6rem;background:var(--green);margin-right:var(--s1);vertical-align:0}
+.live.off{color:var(--graphite)}.live.off i{background:var(--graphite)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:var(--s3);margin:var(--s3) 0 var(--s4)}
+.kpi{display:block;border:1px solid var(--rule);border-top:4px solid var(--ink);padding:var(--s3) var(--s4);text-decoration:none;color:var(--ink)}
+.kpi:hover{border-color:var(--ink);background:var(--hl)}
+.kpi b{display:block;font-size:2.4rem;font-weight:700;line-height:1.1}
+.kpi b.pair{font-size:1.5rem;line-height:1.3;min-height:3.1rem}
+.kpi span{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--graphite)}
+.kpi small{display:block;font-size:.8rem}
+.kpi.hot{border-top-color:var(--red)}.kpi.hot b{color:var(--red)}
+.kpi.ai{border-top-color:#6b3fa0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:0 var(--s6)}
+.two>div{min-width:0}
+.filters{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:end;margin:var(--s3) 0;padding:var(--s3);background:var(--wash)}
+.filters label{margin:0;font-size:.8rem;color:var(--graphite)}
+.filters input[type=text],.filters select{width:10rem;font-size:.9rem}
+.chips{display:flex;flex-wrap:wrap;gap:var(--s2);margin:var(--s2) 0;align-items:center}
+.chip{display:inline-block;border:1px solid var(--ink);padding:0 var(--s2);font-size:.85rem;text-decoration:none}
+.chip:hover{background:var(--hl)}
+.chip b{font-weight:400;color:var(--graphite)}
+.score{display:inline-block;min-width:2.4rem;text-align:center;font-weight:700;padding:0 var(--s1)}
+.score.hi{background:var(--red);color:var(--paper)}.score.mid{background:var(--orange)}.score.lo{background:var(--wash)}
+.sev{font-size:.75rem;font-weight:700;letter-spacing:.05em}
+.sev-CRITICAL,.sev-HIGH{color:var(--red)}.sev-MEDIUM{color:var(--orange)}
+
+/* user intelligence */
+.lvl{display:inline-block;padding:0 var(--s2);font-weight:700;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;line-height:1.6;white-space:nowrap}
+.lvl-low{background:var(--wash);color:var(--green)}.lvl-medium{background:#f2cc0c}.lvl-high{background:var(--orange)}.lvl-critical{background:var(--red);color:var(--paper)}
+.meter{display:inline-block;width:5rem;height:.55rem;background:var(--wash);vertical-align:1px;margin-left:var(--s2)}
+.meter i{display:block;height:100%}
+.tag{display:inline-block;border:1px solid var(--rule);padding:0 var(--s1);font-size:.75rem;margin:0 var(--s1) var(--s1) 0;white-space:nowrap}
+.tag.ok{border-color:var(--green)}.tag.bad{border-color:var(--red)}
+.gauge{max-width:15rem}
+.card{border:1px solid var(--rule);border-top:4px solid var(--ink);padding:var(--s3) var(--s4);margin:var(--s3) 0}
+.card.hot{border-top-color:var(--red)}
+.card h4{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--graphite);margin:0 0 var(--s2)}
+td.z{font-weight:700;color:var(--red)}
+
+@media (max-width:900px){
+  .frame{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  .rail{position:static;height:auto}
+  .rail nav{flex-direction:row;flex-wrap:wrap}
+  .rail .brand{padding:var(--s3) var(--s4)}
+  .rail nav{padding:0}
+  .rail nav a{border-left:0;padding:var(--s2) var(--s3)}
+  .rail nav a.sub{padding:var(--s2) var(--s3)}
+  .rail .foot{margin:0;padding:var(--s2) var(--s4);display:flex;align-items:center;gap:var(--s3)}
+  .rail .foot .mon{margin:0}
+  .rail .foot form{margin-left:auto}
+  .rail .foot button{margin:0;width:auto}
+  .rail .foot .copy{margin:0}
+  main{padding:var(--s4)}
+}
+</style></head><body>
+{% if session %}
+{% set here = request.url.path %}
+<div class="frame">
+<aside class="rail">
+<div class="brand">IAI ITC DLP<span>Data loss prevention</span></div>
+<nav>
+{% for href, label in [("/", "Overview"), ("/events", "Events"), ("/users", "Users"), ("/cases", "Review cases"), ("/rules", "DLP patterns"), ("/alerts", "Alerts"), ("/siem", "SIEM"), ("/intelligence", "AI & Learning"), ("/settings", "Settings")] %}
+<a href="{{ href }}" {% if (href == "/" and here == "/") or (href != "/" and here.startswith(href) and not (href == "/users" and here.startswith("/users/intel"))) %}class="on"{% endif %}>{{ label }}</a>
+{% if href == "/users" %}<a href="/users/intel" class="sub{% if here.startswith('/users/intel') %} on{% endif %}">User intelligence</a>{% endif %}{% endfor %}
+</nav>
+<div class="foot">Mode <b>{{ mode }}</b>
+{% if monitor %}<span class="mon">MONITOR ONLY</span>{% endif %}
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Log out</button></form>
+<p class="copy">&copy; <a href="mailto:bmosseri@iai.co.il">Bar Mosseri</a></p>
+</div>
+</aside>
+<main>{% if monitor %}<div class="warn"><b>Monitor-only mode is on.</b> Traffic still gets inspected, logged and alerted on, but nothing is masked or blocked. To enforce, turn it off in <a href="/settings">Settings</a>.</div>{% endif %}{% block body %}{% endblock %}</main>
+</div>
+{% else %}
+<main class="solo">{% block solo %}{{ self.body() }}{% endblock %}<p class="copy">&copy; <a href="mailto:bmosseri@iai.co.il">Bar Mosseri</a></p></main>
+{% endif %}
+</body></html>
