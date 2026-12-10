@@ -15,6 +15,7 @@ import io
 import lzma
 import quopri
 import re
+import struct
 import tarfile
 import unicodedata
 import urllib.parse
@@ -251,6 +252,28 @@ def decompress_members(kind: str, data: bytes, limit: int) -> tuple[bytes, bool]
     return b"".join(out), True
 
 
+def zip_outside(data: bytes, infos: list) -> bytes:
+    """The bytes of a zip that no entry's name or data accounts for: what
+    lies before, between and after the entries, extra fields, the central
+    directory and the archive comment. Extraction skips them, but they
+    reach the recipient (`unzip -z` prints the comment)."""
+    spans = []
+    for info in infos:
+        at = info.header_offset
+        if data[at:at + 4] != b"PK\x03\x04" or at + 30 > len(data):
+            continue
+        name_len, extra_len = struct.unpack_from("<HH", data, at + 26)
+        start = at + 30 + name_len + extra_len
+        spans += [(at, at + 30 + name_len), (start, start + info.compress_size)]
+    out, pos = [], 0
+    for a, b in sorted(spans):
+        if a > pos:
+            out.append(data[pos:a])
+        pos = max(pos, b)
+    out.append(data[pos:])
+    return b"\0".join(out)
+
+
 def _extract_zip(data: bytes, budget: Budget, depth: int):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -261,7 +284,7 @@ def _extract_zip(data: bytes, budget: Budget, depth: int):
         raise ExtractionError(
             413, "too_many_archive_members", "Archive has too many members to inspect"
         )
-    texts = []
+    texts = [(binary_strings(zip_outside(data, members)), False)]
     for info in members:
         if info.flag_bits & 0x1:
             if "encrypted_content" in TOLERATED_CODES:
@@ -677,11 +700,14 @@ def xml_text(data: bytes) -> str:
 
 def binary_strings(data: bytes) -> str:
     """Readable runs in binary data (8-bit ASCII and UTF-16LE), as a
-    best-effort text of formats without a parser here (legacy Office)."""
-    runs = [m.group(0).decode("ascii") for m in _ASCII_RUN.finditer(data)]
-    runs += [m.group(0).decode("utf-16-le", "replace") for m in _UTF16_RUN.finditer(data)]
+    best-effort text of formats without a parser here (legacy Office).
+    Runs come in file order, so the text of a longer prefix of the same
+    bytes starts with the text of the shorter one."""
+    runs = [(m.start(), m.group(0).decode("ascii")) for m in _ASCII_RUN.finditer(data)]
+    runs += [(m.start(), m.group(0).decode("utf-16-le", "replace")) for m in _UTF16_RUN.finditer(data)]
+    runs.sort(key=lambda r: r[0])
     out, total = [], 0
-    for run in runs:
+    for _, run in runs:
         run = run.strip()
         if run:
             out.append(run)
@@ -787,6 +813,9 @@ class FileInspector:
         except (zipfile.BadZipFile, ValueError, OSError, RuntimeError):
             raise ExtractionError(415, "corrupted_file", "The archive is damaged")
         self._count(len(infos))
+        outside = binary_strings(zip_outside(data, archive.infolist()))
+        if outside.strip():
+            report.texts.append((f"{label}:outside", outside))
         if not ooxml:
             self._names([i.filename for i in infos], label, report)
         for n, info in enumerate(infos):
