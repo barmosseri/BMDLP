@@ -124,6 +124,9 @@ _ROT13 = str.maketrans(
     "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
 )
 MAX_VARIANT_CHARS = 2_000_000
+# Derived-segment methods (see dual.normalize.add_disguised) in which only a
+# custom term counts: reversed or ROT13 text yields chance pattern matches.
+KEYWORD_ONLY_METHODS = frozenset({"reversed", "rot13"})
 
 
 def evasion_variants(text: str) -> list[str]:
@@ -217,6 +220,37 @@ def _inflate(data: bytes, wbits: int, budget: Budget) -> bytes | None:
     return out
 
 
+_STREAM_MAGIC = {"gzip": b"\x1f\x8b", "bzip2": b"BZh", "xz": b"\xfd7zXZ\x00"}
+
+
+def decompress_members(kind: str, data: bytes, limit: int) -> tuple[bytes, bool]:
+    """Every member of a gzip, bzip2 or xz stream, at most `limit` bytes.
+
+    The standard tools decode concatenated members as one file, so reading
+    only the first would leave the rest unseen. Returns the bytes and
+    whether the last member ended; raises ValueError on bytes after a
+    member that are neither another member nor zero padding.
+    """
+    out, size, rest = [], 0, data
+    while size < limit:
+        if kind == "gzip":
+            decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            out.append(decoder.decompress(rest, limit - size))
+        else:
+            decoder = bz2.BZ2Decompressor() if kind == "bzip2" else lzma.LZMADecompressor()
+            out.append(decoder.decompress(rest, max_length=limit - size))
+        size += len(out[-1])
+        if not decoder.eof:
+            return b"".join(out), False
+        rest = decoder.unused_data
+        if not rest.strip(b"\0"):
+            break
+        magic = _STREAM_MAGIC[kind]
+        if not (rest.startswith(magic) or magic.startswith(rest)):
+            raise ValueError("data after the compressed stream")
+    return b"".join(out), True
+
+
 def _extract_zip(data: bytes, budget: Budget, depth: int):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -279,8 +313,12 @@ def extract(data: bytes, budget: Budget, depth: int = 0) -> list[tuple[str, bool
         )
 
     if data.startswith(b"\x1f\x8b"):
-        inner = _inflate(data, 16 + zlib.MAX_WBITS, budget)
+        try:
+            inner, _ = decompress_members("gzip", data, max(budget.remaining, 0) + 1)
+        except (zlib.error, ValueError):
+            inner = None
         if inner is not None:
+            budget.take(len(inner))
             return extract(inner, budget, depth + 1)
 
     if data.startswith((b"PK\x03\x04", b"PK\x05\x06")):
@@ -501,6 +539,42 @@ def _decode_once(text: str):
     yield "spaced", _spaced_texts(text)
     if '"' in text or "'" in text:
         yield "concat", "\n".join(string_joins(text))
+    if "begin " in text:
+        yield "uu", _uu_texts(text)
+
+
+_UU_BEGIN = re.compile(r"begin [0-7]{3,4} \S")
+
+
+def _uu_texts(text: str) -> str:
+    """Text of uuencoded blocks (`begin 644 name` ... `end`) pasted in a body.
+    One pass over the lines, so many unterminated blocks stay linear."""
+    out, data = [], None
+    for line in text.splitlines():
+        if data is None:
+            if _UU_BEGIN.match(line):
+                data = bytearray()
+            continue
+        stripped = line.strip()
+        if stripped == "end":
+            decoded = as_text(bytes(data))
+            if decoded:
+                out.append(decoded)
+                if len(out) >= MAX_BASE64_TOKENS:
+                    break
+            data = None
+            continue
+        if not stripped or stripped == "`" or len(data) > MAX_VARIANT_CHARS:
+            continue
+        try:
+            data += binascii.a2b_uu(line)
+        except binascii.Error:
+            # Some encoders pad lines; the length character says how much is data.
+            try:
+                data += binascii.a2b_uu(line[: ((ord(line[0]) - 32) & 63) * 4 // 3 + 5])
+            except (binascii.Error, IndexError):
+                continue
+    return "\n".join(out)
 
 
 def decoded_variants(text: str, depth: int = 3) -> list[tuple[str, str]]:
@@ -573,6 +647,7 @@ class FileReport:
     unscannable: list = field(default_factory=list)  # (kind, label, code)
     mismatches: list = field(default_factory=list)  # (label, declared, true type)
     types: list = field(default_factory=list)  # (label, true type)
+    names: dict = field(default_factory=dict)  # label of a text -> name of the file it was read from
 
 
 _OOXML_TEXT_PART = re.compile(
@@ -667,6 +742,8 @@ class FileInspector:
         if kind in filetype.TEXT_TYPES:
             text = data.decode("utf-8-sig", "replace")
             report.texts.append((label, _rtf_text(text) if kind == "rtf" else text))
+            if name:
+                report.names[label] = name
         elif kind == "pdf":
             self._pdf(data, label, depth, report)
         elif kind in filetype.OOXML_TYPES:
@@ -739,12 +816,7 @@ class FileInspector:
     def _decompress(self, kind: str, data: bytes) -> bytes:
         limit = max(self.budget.remaining, 0) + 1
         try:
-            if kind == "gzip":
-                out = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data, limit)
-            elif kind == "bzip2":
-                out = bz2.BZ2Decompressor().decompress(data, max_length=limit)
-            else:
-                out = lzma.LZMADecompressor().decompress(data, max_length=limit)
+            out, _ = decompress_members(kind, data, limit)
         except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError):
             raise ExtractionError(415, "corrupted_file", "The compressed file is damaged")
         self.budget.take(len(out))

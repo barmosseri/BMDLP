@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from src.deep_inspect import unscannable_kind
+from src.deep_inspect import KEYWORD_ONLY_METHODS, unscannable_kind
 from src.dual.models import Action, Category, CorrelatedFinding, Decision, EngineResult, EngineStatus, Severity
 
 DEFAULT_CATEGORY_ACTIONS = {
@@ -168,6 +168,8 @@ def _content_rules(policy: Policy, content, correlated: list[CorrelatedFinding],
         method = content.derived_method(c.segment_id)
         if method is None:
             kept.append(c)
+            continue
+        if method in KEYWORD_ONLY_METHODS and "CONFIDENTIAL_TERM" not in c.entity_types:
             continue
         if content.covered(c.segment_id, _finding_value(content, c)):
             continue

@@ -221,6 +221,29 @@ fails after one retry isn't re-sent. Settings from older versions (a single SIEM
 
 ### Using it as a network proxy
 
+**Shortcut:** run `start.bat` once (it creates the CA), then run `setup-network.bat` as Administrator. It does
+steps 1-3 below on the proxy machine (token, `0.0.0.0` bind, firewall, trusts the CA locally; `-NewToken` replaces
+the token) and prints the token. It also trusts this machine's subnet (`proxy.trusted_networks`), so PCs there
+get no proxy password prompt; set other subnets with `-TrustedNetwork "10.1.0.0/16,10.2.0.0/16"`, or
+`-TrustedNetwork none` to require the token from every PC. It also creates a `client-setup` folder: copy it to each PC and run
+`install-cert.bat` there as Administrator, then `use-proxy.bat` as the normal user (it points Windows at the
+PAC file). Then close the proxy window and run `start.bat` again (it reads the new settings). `-ProxyIp A.B.C.D`
+picks the address written into `use-proxy.bat`; `-ClientSetupOnly` only rebuilds the folder (no Administrator).
+The certificate lets PCs trust the proxy for HTTPS inspection; it doesn't tell the proxy which PCs may use it,
+which is what the trusted subnet or the token is for.
+
+### Many users (worker processes)
+
+One proxy process inspects on a single CPU core (about 50 requests/s). For hundreds of users, run several:
+`start.bat --workers 8`, `setup-network.bat -Workers 8`, or `proxy.workers` in `config.yaml` (0 = automatic).
+A coordinator process keeps the shared state (events, reviews, UEBA, identities, dashboard, PAC) and N mitmdump
+workers inspect traffic in parallel. Worker 0 uses `proxy.port`; the rest use `proxy.worker_base_port` (8090) and up.
+The PAC file gives each PC its own worker, so clients must use the PAC file (`use-proxy.bat`), not a typed-in
+`ip:8080`. Plan about one worker per 100 busy users, one per physical core at most and about 0.5 GB RAM each. It
+runs on one machine only. Worker logs are written to `data\logs\worker-N.log`. Measured results and limits:
+[docs/load_testing_report.md](docs/load_testing_report.md); rerun with
+`scripts\run_load_test.ps1 -Workers 8 -Users 1000`.
+
 1. On the proxy machine, set `$env:AIDLP_PROXY__AUTH_TOKEN = "<long random token>"` and `proxy.host: 0.0.0.0`
    (or `$env:AIDLP_PROXY__HOST = "0.0.0.0"`), then run `start.bat`. Keep the dashboard on `127.0.0.1`.
 2. Open the port: `New-NetFirewallRule -DisplayName "DLP Proxy" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow`.
@@ -336,7 +359,8 @@ The full write-up with every config key is in `docs/concepts/capabilities.md`. S
 
 ### Limitations
 
-- Events, cases, notices and pending confirmations live in memory and are lost on restart.
+- Decision events are kept in an encrypted journal (`events.enc`, the newest `event_buffer_size`, default 5000)
+  and survive restarts. Cases, notices and pending confirmations live in memory and are lost on restart.
   Exceptions, labelled examples and behaviour profiles persist, encrypted, in `data/`.
 - Users are identified by client IP, so NAT and shared terminals share one identity.
 - The response check is deterministic only. Gemma isn't called for responses.
@@ -355,6 +379,7 @@ The **AI DLP Proxy** is a secure gateway in front of LLM providers (like OpenAI,
 
 - **Parallel Redaction Engine**: static analysis (FlashText) and ML analysis (Presidio/SpaCy) run concurrently on the original text. Offsets get merged before any redaction is applied, which keeps the NLP context window intact.
 - **Asynchronous Worker Queue**: heavy ML inference goes to a bounded `asyncio.Queue` served by dedicated persistent workers, so high concurrency doesn't cause OOM or thread-thrashing.
+- **Multi-process scaling**: with `proxy.workers` > 1, several inspection processes share one coordinator, so capacity grows with CPU cores (measured: 1,000 HTTPS users on 8 workers, 0 leaks; see the [load testing report](docs/load_testing_report.md)).
 - **Atomic Hot-Reload**: polls HashiCorp Vault (or files) every 60 seconds and swaps the redaction terms atomically. Secret rotation needs zero downtime.
 - **Validated Configuration**: `pydantic-settings` validates it in depth, with full support for `AIDLP_`-prefixed environment variables. Unknown keys *inside* a section are rejected outright. Unknown top-level sections are ignored, so a stray `AIDLP_*` variable can't stop startup, but a startup warning names them instead of dropping them silently.
 - **Smart Body Routing & JSON Parsing**: binary files are left alone. For `application/json` it walks the AST recursively and redacts only string values, so the exact JSON structure and the NLP context survive.

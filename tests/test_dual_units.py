@@ -54,6 +54,18 @@ def test_invalid_card_not_reported():
     assert "CREDIT_CARD" not in _types(d.scan_patterns(Segment("s0", "body", "4111 1111 1111 1112")))
 
 
+@pytest.mark.parametrize("text", ["2.20261209.01.00", "10.0.19045.1234", "v=1.20250101.00.00"])
+def test_version_numbers_are_not_phone_numbers(text):
+    d = det.DLPDetector(use_presidio=False)
+    assert "PHONE_NUMBER" not in _types(d.scan_patterns(Segment("s0", "body", text)))
+
+
+@pytest.mark.parametrize("text", ["call 054-123-4567", "+972 54 123 4567", "tel: 054.123.4567."])
+def test_phone_numbers_still_detected(text):
+    d = det.DLPDetector(use_presidio=False)
+    assert "PHONE_NUMBER" in _types(d.scan_patterns(Segment("s0", "body", text)))
+
+
 def test_custom_rule():
     d = det.DLPDetector(
         custom_rules=[{"name": "PROJECT", "pattern": r"Project\s+Falcon", "category": "CONFIDENTIAL",
@@ -91,6 +103,18 @@ def test_normalize_json_and_rebuild():
 )
 def test_normalize_unsupported(body, ctype, reason):
     assert normalize("/", [], [], body, ctype).unsupported == reason
+
+
+def test_normalize_skips_browser_generated_headers():
+    headers = [
+        ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko)"),
+        ("sec-ch-ua", '"Chromium";v="158", "Microsoft Edge";v="158"'),
+        ("Sec-Fetch-Mode", "navigate"),
+        ("Upgrade-Insecure-Requests", "1"),
+        ("X-Note", "dana.cohen@corp.example"),
+    ]
+    norm = normalize("/", [], headers, b"", "")
+    assert [s.location for s in norm.segments] == ["header:x-note"]
 
 
 def test_normalize_form_and_query_rebuild():
@@ -327,6 +351,16 @@ def test_settings_store_encrypted(tmp_path):
         SettingsStore(tmp_path, key="A" * 43 + "=")
 
 
+def test_settings_store_restricts_existing_key(tmp_path, monkeypatch):
+    from src.dual import store
+
+    SettingsStore(tmp_path)
+    restricted = []
+    monkeypatch.setattr(store, "_restrict_windows_acl", restricted.append)
+    SettingsStore(tmp_path)
+    assert restricted == [tmp_path / "settings.key"]
+
+
 def test_event_log_cases_stats():
     log, cases, stats = EventLog(3), CaseStore(), Stats()
     for i in range(5):
@@ -339,6 +373,23 @@ def test_event_log_cases_stats():
         cases.resolve(case["id"], "nonsense", "", "admin")
     snap = stats.snapshot()
     assert snap["counters"]["action_review"] == 5 and snap["entity_types"]["X"] == 5
+
+
+def test_event_log_survives_restart_encrypted(tmp_path):
+    settings = SettingsStore(tmp_path)
+    log = settings.event_log(3)
+    for i in range(5):
+        log.add({"action": "block", "n": i})
+    log.flush()
+    later = log.add({"action": "allow", "n": 5})
+    later["case_id"] = "case-1"  # set after add, like recording does
+    log.flush(compact=True)
+    assert b"block" not in (tmp_path / "events.enc").read_bytes()
+    again = SettingsStore(tmp_path).event_log(3)
+    assert [e["n"] for e in again.recent()] == [5, 4, 3] and again.recent()[0]["case_id"] == "case-1"
+    with open(tmp_path / "events.enc", "ab") as f:
+        f.write(b"torn-line")
+    assert len(SettingsStore(tmp_path).event_log(3).recent()) == 3
 
 
 def test_policy_config_validates_category_actions():

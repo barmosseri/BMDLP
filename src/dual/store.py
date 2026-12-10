@@ -5,8 +5,9 @@
   written atomically. The key comes from DIDLP_SETTINGS_KEY, the file named
   by DIDLP_SETTINGS_KEY_FILE, or a key file created next to the settings on
   first use (owner-only access).
-* `EventLog`       - bounded in-memory ring of decision events. Events hold
-  metadata only (types, locations, hashes, reason codes), never payloads.
+* `EventLog`       - bounded ring of decision events, journaled to an
+  encrypted file so it survives restarts. Events hold metadata only
+  (types, locations, hashes, reason codes), never payloads.
 * `CaseStore`      - REVIEW cases and analyst labels, in memory, exportable
   as JSONL for the evaluation set.
 * `Stats`          - counters and latency samples for the dashboard.
@@ -14,7 +15,7 @@
   (learning data, behaviour profiles).
 
 All of it is thread-safe: the proxy and the dashboard run on different
-threads. Everything but the settings file is lost on restart by design.
+threads. Cases and counters are lost on restart by design.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ class SettingsStore:
         self.path = self.dir / "settings.enc"
         self._lock = threading.Lock()
         self._fernet = Fernet(self._load_key(key))
+        self._sig = self._signature()
         self._data = self._read()
         self.version = 0
 
@@ -53,6 +55,8 @@ class SettingsStore:
         # (another volume, a secrets mount) so a copy of data/ is not enough.
         key_file = Path(os.environ.get("DIDLP_SETTINGS_KEY_FILE") or self.dir / "settings.key")
         if key_file.exists():
+            # Keys made before the ACL fix still carry the folder's inherited ACL.
+            _restrict_windows_acl(key_file)
             _warn_if_shared(key_file)
             return key_file.read_bytes().strip()
         key_file.parent.mkdir(parents=True, exist_ok=True)
@@ -76,9 +80,33 @@ class SettingsStore:
 
     def _write(self) -> None:
         _atomic_write(self.path, self._fernet.encrypt(json.dumps(self._data).encode()))
+        self._sig = self._signature()
+
+    def _signature(self):
+        try:
+            st = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def reload_if_changed(self) -> bool:
+        """Pick up changes another process (the cluster coordinator) wrote.
+        Writes are atomic (os.replace), so a reader never sees half a file."""
+        sig = self._signature()
+        if sig == self._sig:
+            return False
+        data = self._read()
+        with self._lock:
+            self._data, self._sig = data, sig
+            self.version += 1
+        return True
 
     def file(self, name: str) -> "SecureFile":
         return SecureFile(self.dir / name, self._fernet)
+
+    def event_log(self, maxlen: int, name: str = "events.enc") -> "EventLog":
+        """An EventLog journaled to an encrypted file in the data directory."""
+        return EventLog(maxlen, self.dir / name, self._fernet)
 
     def get(self, key: str, default=None):
         with self._lock:
@@ -157,14 +185,115 @@ class SecureFile:
 
 
 class EventLog:
-    def __init__(self, maxlen: int = 5000):
+    """Bounded ring of decision events, newest first.
+
+    With `path` and `fernet` the ring survives restarts: new and updated events
+    are appended to an encrypted journal (one Fernet token per line) within
+    FLUSH_EVERY seconds, and the journal is rewritten from the ring every
+    COMPACT_EVERY seconds, which also captures fields set on an event after it
+    was added (case id, mail outcome, user confirmation).
+    """
+
+    FLUSH_EVERY = 2.0
+    COMPACT_EVERY = 300.0
+
+    def __init__(self, maxlen: int = 5000, path: str | os.PathLike | None = None, fernet: Fernet | None = None):
         self._events: deque[dict] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()
+        self.version = 0  # bumped on every add; lets the dashboard tell when to refresh
+        self.path = Path(path) if path and fernet else None
+        self._fernet = fernet
+        self._pending: dict[str, dict] = {}
+        self._lines = 0
+        self._compacted = time.time()
+        self._compacted_version = 0
+        self._flusher: threading.Thread | None = None
+        if self.path:
+            self._load()
+            self._compacted_version = self.version
+
+    # ------------------------------------------------------------ persistence
+
+    def _load(self) -> None:
+        try:
+            lines = self.path.read_bytes().splitlines()
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            logger.warning(f"Could not read the event journal {self.path}: {e}")
+            return
+        by_id: dict[str, dict] = {}
+        order: dict[str, int] = {}
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = json.loads(self._fernet.decrypt(line))
+            except (InvalidToken, ValueError):
+                continue  # a torn last line or another key: skip it
+            if isinstance(e, dict) and e.get("id"):
+                by_id[e["id"]] = e
+                order.setdefault(e["id"], len(order))
+        newest = sorted(by_id.values(), key=lambda e: (e.get("ts") or 0, order[e["id"]]), reverse=True)
+        self._events.extend(newest[: self._events.maxlen])
+        self._lines = len(lines)
+        self.version += 1
+
+    def _mark(self, event: dict) -> None:
+        if not self.path:
+            return
+        self._pending[event["id"]] = event
+        if self._flusher is None:
+            self._flusher = threading.Thread(target=self._flush_loop, name="event-journal", daemon=True)
+            self._flusher.start()
+
+    def _flush_loop(self) -> None:
+        while True:
+            time.sleep(self.FLUSH_EVERY)
+            try:
+                self.flush()
+            except Exception:  # the dashboard history must never stop the proxy
+                logger.exception("event journal write failed")
+
+    def _encode(self, events) -> bytes:
+        return b"".join(self._fernet.encrypt(json.dumps(e, default=str).encode()) + b"\n" for e in events)
+
+    def flush(self, compact: bool = False) -> None:
+        """Write pending events; rewrite the whole journal when due (or `compact`)."""
+        if not self.path:
+            return
+        with self._io_lock:
+            with self._lock:
+                pending, self._pending = list(self._pending.values()), {}
+                cap = self._events.maxlen or 0
+                due = compact or (time.time() - self._compacted >= self.COMPACT_EVERY
+                                  and (pending or self.version != self._compacted_version))
+                due = due or self._lines + len(pending) > 2 * max(cap, 1)
+                snapshot = list(reversed(self._events)) if due else None
+                version = self.version
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                if snapshot is not None:
+                    _atomic_write(self.path, self._encode(snapshot))
+                    self._lines, self._compacted, self._compacted_version = len(snapshot), time.time(), version
+                elif pending:
+                    with open(self.path, "ab") as f:
+                        f.write(self._encode(pending))
+                    self._lines += len(pending)
+            except OSError as e:
+                logger.warning(f"Could not write the event journal {self.path}: {e}")
+                with self._lock:
+                    for ev in pending:
+                        self._pending.setdefault(ev["id"], ev)
 
     def add(self, event: dict) -> dict:
         event = {"id": uuid.uuid4().hex[:12], "ts": time.time(), **event}
         with self._lock:
             self._events.appendleft(event)
+            self.version += 1
+            self._mark(event)
         return event
 
     @property
@@ -181,6 +310,18 @@ class EventLog:
     def get(self, event_id: str) -> dict | None:
         with self._lock:
             return next((e for e in self._events if e["id"] == event_id), None)
+
+    def update(self, event: dict) -> dict:
+        """Merge a later copy of an event (from a proxy worker) into the stored
+        one, in place, so references held elsewhere (notices) see it too."""
+        with self._lock:
+            stored = next((e for e in self._events if e["id"] == event.get("id")), None)
+            if stored is None:
+                return event
+            stored.update(event)
+            self.version += 1
+            self._mark(stored)
+            return stored
 
 
 LABELS = ("true_positive", "false_positive", "false_negative", "benign")
@@ -275,6 +416,10 @@ class Stats:
         self._latency: deque[float] = deque(maxlen=samples)
         self._gemma_latency: deque[float] = deque(maxlen=samples)
         self.started = time.time()
+
+    def add(self, name: str, n: int = 1) -> None:
+        with self._lock:
+            self.counters[name] += n
 
     def record(self, event: dict) -> None:
         with self._lock:

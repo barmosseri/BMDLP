@@ -82,6 +82,7 @@ class Segment:
     location: str  # e.g. "body:$.messages[0].content", "query:q", "path"
     text: str
     maskable: bool = True
+    file_name: str = ""  # name of the file the text was read from, if any
 
 
 @dataclass

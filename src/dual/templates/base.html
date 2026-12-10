@@ -2,6 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}IAI ITC DLP{% endblock %}</title>
 {% block head %}{% endblock %}
+{% if session %}<script src="/live.js" defer></script>{% endif %}
 <style>
 /* Direction: a redaction-review desk. Ink on paper, square corners like redaction bars,
    a reviewer's highlighter for focus and "needs review". Bahnschrift (Windows' bundled DIN)
@@ -216,7 +217,7 @@ td.z{font-weight:700;color:var(--red)}
 <p class="copy">&copy; <a href="mailto:bmosseri@iai.co.il">Bar Mosseri</a></p>
 </div>
 </aside>
-<main>{% if monitor %}<div class="warn"><b>Monitor-only mode is on.</b> Traffic still gets inspected, logged and alerted on, but nothing is masked or blocked. To enforce, turn it off in <a href="/settings">Settings</a>.</div>{% endif %}{% block body %}{% endblock %}</main>
+<main{% block live %}{% endblock %}>{% if monitor %}<div class="warn"><b>Monitor-only mode is on.</b> Traffic still gets inspected, logged and alerted on, but nothing is masked or blocked. To enforce, turn it off in <a href="/settings">Settings</a>.</div>{% endif %}{% block body %}{% endblock %}</main>
 </div>
 {% else %}
 <main class="solo">{% block solo %}{{ self.body() }}{% endblock %}<p class="copy">&copy; <a href="mailto:bmosseri@iai.co.il">Bar Mosseri</a></p></main>

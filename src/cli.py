@@ -70,6 +70,9 @@ def start(
     host: Optional[str] = None,
     upstream_insecure: Optional[bool] = None,
     ssl_bump: Optional[bool] = None,
+    workers: Optional[int] = typer.Option(
+        None, help="Proxy processes (default: proxy.workers; 0 = auto). Use >1 for many users."
+    ),
 ):
     """
     Start the DLP Proxy.
@@ -120,6 +123,23 @@ def start(
 
     # Prefer the mitmdump installed next to this Python (an unactivated venv).
     exe = shutil.which("mitmdump", path=os.path.dirname(sys.executable)) or "mitmdump"
+
+    if workers is None:
+        workers = config.proxy.worker_count()
+    elif workers <= 0:
+        workers = config.proxy.model_copy(update={"workers": 0}).worker_count()
+    if workers > 1:
+        # One coordinator (dashboard, PAC, shared state) and `workers` proxy
+        # processes; the PAC file spreads clients across their ports.
+        ports = [port] + [config.proxy.worker_base_port + i for i in range(workers - 1)]
+        if port in ports[1:]:
+            typer.echo(f"Error: proxy.worker_base_port overlaps the proxy port {port}.")
+            raise typer.Exit(2)
+        typer.echo(f"Proxy workers: {workers} (ports {', '.join(map(str, ports))}; "
+                   "PAC clients are spread across them automatically)")
+        cmd = [sys.executable, "-m", "src.dual.cluster", "--ports", ",".join(map(str, ports)),
+               "--", exe, *cmd[1:]]
+        exe = sys.executable
 
     try:
         _launch(exe, cmd, env)

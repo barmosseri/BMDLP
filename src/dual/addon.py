@@ -525,7 +525,7 @@ class DualDLPAddon(DLPAddon):
     def start_pac(self, listen_host: str, proxy_port: int, confdir: str) -> None:
         """Serve proxy.pac / wpad.dat / ca.cer / setup.ps1 for automatic client setup."""
         p = config.proxy
-        if self.pac or not p.pac_port:
+        if self.pac or not p.pac_port or not getattr(self.runtime, "serves_pac", True):
             return
         from src.dual.pac import PacServer
 
@@ -548,6 +548,12 @@ class DualDLPAddon(DLPAddon):
         rollup = getattr(self.runtime, "rollup", None)
         if rollup is not None:
             rollup.save()
+        events = getattr(self.runtime, "events", None)
+        if hasattr(events, "flush"):
+            try:
+                events.flush(compact=True)
+            except Exception:
+                logger.exception("event journal write failed")
         super().done()
 
     # ------------------------------------------------------------- requests
@@ -564,7 +570,7 @@ class DualDLPAddon(DLPAddon):
     async def _dual_request(self, flow: http.HTTPFlow) -> None:
         req = flow.request
         request_id = req.headers.get("X-Request-ID", "unknown")
-        ctx = self._base_context(req.pretty_host)
+        ctx = self._base_context(req.host)
         try:
             # Before normalizing: stripped headers must not shift header masks.
             identity, id_extra = self._request_identity(flow)
@@ -573,7 +579,7 @@ class DualDLPAddon(DLPAddon):
             ctx = self._request_context(req, norm)
             flow.metadata["dual_ctx"] = ctx
             result = await self.runtime.inspect(
-                norm, request_id, req.pretty_host, _client(flow),
+                norm, request_id, req.host, _client(flow),
                 extra={**ctx.extra(len(req.raw_content or b"")), **id_extra},
                 adjust=traffic_adjuster(self.runtime.cfg, ctx, getattr(self.runtime, "detection", None), norm),
                 identity=identity,
@@ -587,8 +593,7 @@ class DualDLPAddon(DLPAddon):
             await self._enforce(flow, norm, result, request_id)
         finally:
             # After enforcement, so the alert and the notice report the final action.
-            self.runtime.alerts.notify(result.event)
-            self.runtime.publish_notice(result)
+            self.runtime.finalize(result)
 
     @staticmethod
     def _normalize_request(req: http.Request):
@@ -609,12 +614,12 @@ class DualDLPAddon(DLPAddon):
         return TrafficContext(host=host, app=app, category=category, channel=channel)
 
     def _request_context(self, req: http.Request, norm) -> TrafficContext:
-        ctx = self._base_context(req.pretty_host)
+        ctx = self._base_context(req.host)
         path, _, query = req.path.partition("?")
         ctype = req.headers.get("Content-Type", "")
         body = _safe_content(req)
         files = upload_files(req.headers, ctype, body, query)
-        ctx.activity = classify_activity(req.method, req.pretty_host, path, query, req.headers, ctype,
+        ctx.activity = classify_activity(req.method, req.host, path, query, req.headers, ctype,
                                          norm.body_kind, ctx.app, files=files)
         if ctx.activity == "upload" and not files:
             files = upload_files(req.headers, ctype, body, query, activity="upload")
@@ -787,13 +792,19 @@ class DualDLPAddon(DLPAddon):
         content = resp.content or b""
         if len(content) > MAX_BODY_BYTES:
             raise _ResponseTooLarge("response too large to inspect")
-        norm = normalize("", [], [], content, resp.headers.get("Content-Type", ""))
         ctx = self._response_context(flow)
         extra = ctx.extra(len(flow.request.raw_content or b""), len(resp.raw_content or b""))
-        action, replacements, event = self.runtime.inspect_response(
-            norm, flow.request.headers.get("X-Request-ID", "unknown"), flow.request.pretty_host, _client(flow),
-            extra=extra, identity=self._flow_identity(flow),
-        )
+        request_id = flow.request.headers.get("X-Request-ID", "unknown")
+        host, client, identity = flow.request.host, _client(flow), self._flow_identity(flow)
+        ctype = resp.headers.get("Content-Type", "")
+
+        def check():
+            # Decoding and scanning a page is CPU work: keep it off the event loop.
+            norm = normalize("", [], [], content, ctype)
+            return (norm, *self.runtime.inspect_response(norm, request_id, host, client,
+                                                         extra=extra, identity=identity))
+
+        norm, action, replacements, event = await asyncio.to_thread(check)
         if not event.get("enforced", True):
             return
         if action == Action.BLOCK:
@@ -811,15 +822,15 @@ class DualDLPAddon(DLPAddon):
         file-like GET) makes the pair a download."""
         req, resp = flow.request, flow.response
         base = flow.metadata.get("dual_ctx")
-        ctx = TrafficContext(**vars(base)) if base else self._base_context(req.pretty_host)
+        ctx = TrafficContext(**vars(base)) if base else self._base_context(req.host)
         path, _, query = req.path.partition("?")
         if resp is not None and classify_activity(
-            req.method, req.pretty_host, path, query, req.headers, req.headers.get("Content-Type", ""),
+            req.method, req.host, path, query, req.headers, req.headers.get("Content-Type", ""),
             "", ctx.app, response_headers=resp.headers,
         ) == "download":
             ctx.activity = "download"
         elif base is None:
-            ctx.activity = classify_activity(req.method, req.pretty_host, path, query, req.headers,
+            ctx.activity = classify_activity(req.method, req.host, path, query, req.headers,
                                              req.headers.get("Content-Type", ""), "", ctx.app)
         return ctx
 
@@ -843,7 +854,7 @@ class DualDLPAddon(DLPAddon):
         msg = flow.websocket.messages[-1]
         if not msg.from_client or msg.dropped:
             return
-        ctx = self._base_context(flow.request.pretty_host, channel="websocket")
+        ctx = self._base_context(flow.request.host, channel="websocket")
         ctx.activity = "prompt" if ctx.category == "genai" else "send_message"
         request_id = f"{flow.request.headers.get('X-Request-ID', 'unknown')}:ws{len(flow.websocket.messages)}"
         try:
@@ -867,15 +878,14 @@ class DualDLPAddon(DLPAddon):
             ctype = "application/json" if stripped[:1] in ("{", "[") else "text/plain"
             norm = normalize("", [], [], text.encode("utf-8"), ctype)
         result = await self.runtime.inspect(
-            norm, request_id, flow.request.pretty_host, _client(flow),
+            norm, request_id, flow.request.host, _client(flow),
             extra=ctx.extra(len(content)), adjust=traffic_adjuster(self.runtime.cfg, ctx),
             identity=self._flow_identity(flow),
         )
         try:
             self._enforce_ws(flow, msg, norm, result)
         finally:
-            self.runtime.alerts.notify(result.event)
-            self.runtime.publish_notice(result)
+            self.runtime.finalize(result)
 
     def _enforce_ws(self, flow, msg, norm, result) -> None:
         if not result.event.get("enforced", True):

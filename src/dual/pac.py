@@ -82,10 +82,12 @@ _PRIVATE = (
 )
 
 
-def build_pac(proxy: str, bypass: list[str] | None = None, fallback_direct: bool = False) -> str:
-    """PAC file sending all Internet traffic to `proxy` ("host:port")."""
-    target = f"PROXY {proxy}" + ("; DIRECT" if fallback_direct else "")
-    proxy_host = proxy.rsplit(":", 1)[0].strip("[]").lower()
+def build_pac(proxy: str | list[str], bypass: list[str] | None = None, fallback_direct: bool = False) -> str:
+    """PAC file sending all Internet traffic to `proxy` ("host:port"). A
+    list is tried in order (the browser moves on when one is down)."""
+    proxies = [proxy] if isinstance(proxy, str) else list(dict.fromkeys(proxy))
+    target = "; ".join(f"PROXY {p}" for p in proxies) + ("; DIRECT" if fallback_direct else "")
+    proxy_host = proxies[0].rsplit(":", 1)[0].strip("[]").lower()
     patterns = ["localhost", "*.local", "*.localhost", proxy_host] + [b.strip().lower() for b in bypass or [] if b.strip()]
     lines = [
         "// IAI ITC DLP: proxy auto-config",
@@ -215,8 +217,10 @@ Write-Host "Automatic DLP proxy setting and notification agent removed. Restart 
 class PacServer:
     def __init__(self, host: str, port: int, proxy_port: int, confdir: str,
                  public_host: str | None = None, bypass: list[str] | None = None,
-                 fallback_direct: bool = False, runtime=None):
+                 fallback_direct: bool = False, runtime=None, proxy_ports: list[int] | None = None):
         self.host, self.port, self.proxy_port = host, port, proxy_port
+        # Several proxy worker processes: each client gets a fixed one.
+        self.proxy_ports = list(proxy_ports or [proxy_port])
         self.confdir = os.path.expanduser(confdir or "~/.mitmproxy")
         self.public_host = public_host
         self.bypass = list(bypass or [])
@@ -243,6 +247,16 @@ class PacServer:
     def setup_command(self, base: str) -> str:
         return verified_command(base, self.setup_bytes(base))
 
+    def port_for(self, client: str) -> int:
+        """The worker port for a client: a stable hash of its address, so a
+        client always uses the same worker (its connections, sign-in and
+        pending confirmations stay together) and clients spread evenly."""
+        ports = self.proxy_ports
+        if len(ports) == 1:
+            return ports[0]
+        digest = hashlib.sha256((client or "").encode()).digest()
+        return ports[int.from_bytes(digest[:4], "big") % len(ports)]
+
     def _address(self, handler: BaseHTTPRequestHandler) -> str:
         """The proxy address as this client can reach it."""
         host = self.public_host or handler.connection.getsockname()[0]
@@ -257,7 +271,9 @@ class PacServer:
         addr = self._address(handler)
         base = f"http://{addr}:{handler.server.server_address[1]}"
         if path in ("/proxy.pac", "/wpad.dat"):
-            body = build_pac(f"{addr}:{self.proxy_port}", self.bypass, self.fallback_direct)
+            # The assigned worker first, then the main port if it is down.
+            port = self.port_for(self._client(handler))
+            body = build_pac([f"{addr}:{port}", f"{addr}:{self.proxy_port}"], self.bypass, self.fallback_direct)
             return 200, PAC_TYPE, body.encode()
         if path == "/ca.cer":
             ca = self._ca_bytes()

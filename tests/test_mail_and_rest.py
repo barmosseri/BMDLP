@@ -181,6 +181,76 @@ def test_unauthorised_client_is_refused(relay_env):
     assert err.value.smtp_code == 530
 
 
+@pytest.mark.parametrize("header, value", [
+    ("X-Card", CARD),
+    ("X-Note", "c3VwZXJzZWNyZXR0ZXJtIGlzIEFLSUFJT1NGT0ROTjdFWEFNUExF"),  # base64 with the AWS key
+    ("From", f'"{AWS}" <alice@corp.example>'),
+])
+def test_sensitive_header_is_inspected_and_blocked(relay_env, header, value):
+    make, sink = relay_env
+    relay = make(notify_sender=False)  # encrypt mode: a header hit still cannot leave
+    msg = message("Hi Bob, see you on Tuesday.")
+    del msg[header]
+    msg[header] = value
+    with pytest.raises(smtplib.SMTPDataError) as err:
+        send(relay, msg)
+    assert err.value.smtp_code == 550
+    time.sleep(0.5)
+    assert sink.messages == []
+
+
+def test_mime_boundary_digits_are_not_scanned_but_attachment_names_are(relay_env):
+    make, sink = relay_env
+    relay = make(on_sensitive="block", notify_sender=False)
+    clean = message("Hi Bob, see you on Tuesday.")
+    clean.add_attachment(b"agenda", maintype="text", subtype="plain", filename="agenda.txt")
+    clean.replace_header("Content-Type", 'multipart/mixed; boundary="===============4111111111111111=="')
+    send(relay, clean)
+    leaky = message("Hi Bob, see you on Tuesday.")
+    leaky.add_attachment(b"agenda", maintype="text", subtype="plain", filename=f"{CARD}.txt")
+    with pytest.raises(smtplib.SMTPDataError) as err:
+        send(relay, leaky)
+    assert err.value.smtp_code == 550
+    time.sleep(0.5)
+    assert len(sink.messages) == 1
+
+
+def test_disguised_and_uuencoded_terms_in_mail_are_caught(relay_env, engine):
+    import binascii
+    import codecs
+
+    engine.keyword_processor.add_keyword("bluefalconplan", "bluefalconplan")
+    make, sink = relay_env
+    relay = make(on_sensitive="block", notify_sender=False)
+    uu = binascii.b2a_uu(b"the bluefalconplan file").decode()
+    for body in (codecs.encode("bluefalconplan", "rot13"), "bluefalconplan"[::-1],
+                 f"see below\nbegin 644 notes.txt\n{uu}`\nend\n"):
+        with pytest.raises(smtplib.SMTPDataError) as err:
+            send(relay, message(f"Notes: {body}"))
+        assert err.value.smtp_code == 550, body
+    # Ordinary text read backwards or in ROT13 matches no pattern rule by chance.
+    send(relay, message("Lunch moved to noon; ticket KCAB-9182 is closed."))
+    sink.wait(1)
+
+
+def test_outside_sender_is_refused_when_internal_domains_are_set(relay_env):
+    make, sink = relay_env
+    relay = make(internal_domains=["corp.example"])
+    msg = message("hello")
+    with smtplib.SMTP("127.0.0.1", relay.cfg.port, timeout=30) as client:
+        with pytest.raises(smtplib.SMTPSenderRefused) as err:
+            client.send_message(msg, from_addr="me@gmail.example")
+        assert err.value.smtp_code == 553
+    del msg["From"]
+    msg["From"] = "me@gmail.example"
+    with smtplib.SMTP("127.0.0.1", relay.cfg.port, timeout=30) as client:
+        with pytest.raises(smtplib.SMTPDataError) as err:
+            client.send_message(msg, from_addr="alice@corp.example")
+        assert err.value.smtp_code == 550
+    send(relay, message("hello"))
+    sink.wait(1)
+
+
 def test_open_relay_configuration_is_refused():
     with pytest.raises(RelayConfigError):
         check_config(SmtpConfig(host="0.0.0.0", allowed_networks=[]))

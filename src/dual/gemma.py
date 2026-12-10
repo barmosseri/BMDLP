@@ -306,6 +306,7 @@ class GemmaAnalyzer:
         self._transport = transport
         self._sem = asyncio.Semaphore(max(1, settings.max_concurrency))
         self._client: httpx.AsyncClient | None = None
+        self.last_error_detail = ""
 
     def refusal(self) -> str | None:
         s = self.settings
@@ -411,7 +412,8 @@ class GemmaAnalyzer:
         except (ValidationError, ValueError, KeyError, TypeError, IndexError) as e:
             return self._result(EngineStatus.INVALID_OUTPUT, [], started, type(e).__name__)
         except Exception as e:
-            return self._result(EngineStatus.FAILED, [], started, type(e).__name__)
+            self.last_error_detail = _http_error_detail(e)
+            return self._result(EngineStatus.FAILED, [], started, _error_code(e))
 
         result = self._collect(batches, replies, started)
         result.images = len(parts)
@@ -456,7 +458,7 @@ class GemmaAnalyzer:
         except (ValidationError, ValueError, KeyError, TypeError, IndexError) as e:
             return self._result(EngineStatus.INVALID_OUTPUT, [], started, type(e).__name__), []
         except Exception as e:
-            return self._result(EngineStatus.FAILED, [], started, type(e).__name__), []
+            return self._result(EngineStatus.FAILED, [], started, _error_code(e)), []
         result = self._collect([b for b, _ in calls], replies, started)
         verdicts = [v.model_dump() for r in replies for v in r.verdicts]
         return result, verdicts
@@ -535,15 +537,42 @@ class GemmaAnalyzer:
         if refusal:
             return False, refusal
         probe = Segment("s0", "probe", "Contact John Smith at john.smith@example.com")
+        self.last_error_detail = ""
         result = await self.analyze([probe])
         if result.status != EngineStatus.OK:
-            return False, f"{result.status.value}: {result.error}"
+            detail = f"{result.status.value}: {result.error}"
+            if self.last_error_detail:
+                detail += f" - {self.last_error_detail}"
+            return False, detail
         return True, f"ok ({len(result.findings)} findings, {result.latency_ms:.0f} ms)"
 
     async def aclose(self):
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+
+
+def _error_code(e: Exception) -> str:
+    """Short error code for engine results and logs, e.g. 'HTTP 429'."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"HTTP {e.response.status_code}"
+    return type(e).__name__
+
+
+def _http_error_detail(e: Exception) -> str:
+    """The provider's error message (for the dashboard's connection test)."""
+    if not isinstance(e, httpx.HTTPStatusError):
+        return str(e)[:200]
+    message = ""
+    try:
+        err = e.response.json().get("error")
+        message = err.get("message", "") if isinstance(err, dict) else str(err or "")
+    except Exception:
+        message = e.response.text
+    hints = {401: "check the API key", 403: "the key lacks access to this model",
+             404: "check the model name and base URL", 429: "rate limit or quota exceeded at the provider"}
+    hint = hints.get(e.response.status_code, "")
+    return "; ".join(x for x in (hint, " ".join(str(message).split())[:300]) if x)
 
 
 _RISK = ["none", "low", "medium", "high", "critical"]

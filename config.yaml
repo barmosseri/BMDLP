@@ -24,6 +24,17 @@ proxy:
   # public_host: dlp.company.local   # name clients use (default: the IP they reached)
   pac_bypass: []                     # extra hosts that go direct, e.g. "*.corp.local"
   pac_fallback_direct: false         # proxy down: false = no Internet, true = go direct
+  # Proxy processes. Python inspects traffic on one CPU core per process, so
+  # a single process saturates at roughly 50 requests/s. For many users run
+  # several: about one worker per 100 busy users, at most one per physical
+  # core, each needing about 0.5 GB of RAM. 1 = a single process.
+  # 0 = automatic (half the logical CPUs, at most 8). With more than 1, the
+  # workers listen on `port` and worker_base_port, worker_base_port+1, ...;
+  # the PAC file gives each client PC one of them (clients must use the PAC
+  # file, not a manually entered proxy, for the load to spread).
+  # Env: AIDLP_PROXY__WORKERS. One machine only (see docs/load_testing_report.md).
+  workers: 1
+  worker_base_port: 8090
   # Skip verification of the upstream server's certificate. Leave this false.
   # Turning it on accepts ANY certificate, so the prompts the proxy forwards
   # can be intercepted and altered in transit -- redaction does not protect
@@ -70,7 +81,9 @@ dual:
   # rules       : DLP engine (built-in + Presidio + terms.txt) + your
   #               custom_rules, then the policy. No AI.
   # dual_strict : DLP engine + your custom_rules + Gemma AI analyse every
-  #               request; results are correlated; disagreements are held for
+  #               request with content (body-less requests to non-GenAI sites,
+  #               i.e. page loads, use the rules only); results are correlated;
+  #               disagreements are held for
   #               review; any engine failure blocks. Nothing is forwarded
   #               without a decision. (The old "dlp_only" now means "rules".)
   mode: rules
@@ -250,8 +263,13 @@ dual:
   detection:
     ip_markers: true            # CONFIDENTIAL / PROPRIETARY / TRADE SECRET markings, patent markers
     source_code: true
-    source_code_min_lines: 8
+    source_code_min_lines: 8    # a block of this many code lines is at least the alert tier
+    source_code_min_score: 4    # syntax points to report (4-6 monitor, 7-9 alert); see docs/concepts/capabilities.md
     code_names: []              # internal project code names, e.g. ["Project Falcon"]
+    # Source code that mentions these is the organisation's own (raises its data sensitivity):
+    internal_domains: []        # e.g. ["acme.com"]; *.internal/.corp/.local hosts and private IPs are always checked
+    internal_namespaces: []     # namespaces / package prefixes, e.g. ["com.acme", "Acme.Payments", "@acme/"]
+    internal_repositories: []   # e.g. ["acme/payments-api", "git.acme.com"]
     edm_min_fields: 2           # fields of one record that must appear together
     edm_window: 300             # ...within this many characters
     fingerprint_k: 5            # words per shingle
@@ -405,6 +423,7 @@ dual:
     auth_password: null
     allowed_networks: [127.0.0.0/8, "::1/128"]
     internal_domains: []        # e.g. [example.com]
+    internal_senders_only: true # with internal_domains set, MAIL FROM and From must be internal
     inspect_internal: true
     on_sensitive: encrypt       # encrypt | block | mask | alert
     internal_on_sensitive: alert

@@ -7,7 +7,7 @@ import re
 import zipfile
 
 from src.dual.correlation import correlate, reconcile
-from src.dual.dlp_detector import DLPDetector
+from src.dual.dlp_detector import DLPDetector, detect_source_code
 from src.dual.edm import EdmIndex
 from src.dual.fingerprint import FingerprintIndex
 from src.dual.gemma import GemmaAnalyzer, GemmaSettings
@@ -85,6 +85,101 @@ async def test_edm_is_wired_into_the_dlp_engine():
     det.edm = _edm()
     result = await det.analyze([Segment("s", "body", "yossi.a@example.com")])
     assert any(f.detector == "edm" for f in result.findings)
+
+
+def test_source_code_score_tiers():
+    prose = "We had a class on Monday.\nThe function of the team is delivery.\nPlease select one from the list."
+    assert detect_source_code(prose) is None
+    # One definition alone is below the monitor tier.
+    assert detect_source_code("def main():\n    pass") is None
+    snippet = detect_source_code("import os\n\ndef main():\n    x = os.getcwd()\n    return x\n")
+    assert snippet.tier == "alert" and snippet.severity == Severity.MEDIUM and snippet.language == "python"
+    assert {"function", "import", "code_lines"} <= set(snippet.signals)
+    with_secret = detect_source_code(
+        "const axios = require('axios');\nconst apiKey = 'abcdef123456';\nfunction go(a) {\n  return axios.get(a);\n}\n"
+    )
+    assert with_secret.tier == "review" and with_secret.severity == Severity.HIGH and "secret" in with_secret.signals
+    key = detect_source_code("import os\ndef sign():\n    k = '''\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n'''\n")
+    assert key.severity == Severity.CRITICAL
+    # A secret in prose is not source code; the credential patterns report it.
+    assert detect_source_code("my config: password = 'hunter2hunter2'") is None
+    # A long block keeps its pre-scoring guarantee of at least the alert tier.
+    assert detect_source_code("\n".join(["SELECT id FROM users WHERE id = 1;"] * 10)).tier == "alert"
+
+
+def test_source_code_languages_iac_and_file_extension():
+    cases = {
+        "kubernetes": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n",
+        "dockerfile": "FROM python:3.12\nWORKDIR /app\nCOPY . .\nRUN pip install -r req.txt\n",
+        "terraform": 'provider "aws" {\n  region = "us-east-1"\n}\nresource "aws_s3_bucket" "b" {\n}\n',
+        "ansible": "- hosts: web\n  become: true\n  tasks:\n    - name: install\n      apt:\n        name: nginx\n",
+        "powershell": "$svc = Get-Service -Name x\n$out = $svc | Select-Object Status\nSet-Content out.txt $out\n",
+        "html": "<!DOCTYPE html>\n<html>\n<script src='a.js'></script>\n</html>\n",
+    }
+    for language, text in cases.items():
+        found = detect_source_code(text)
+        assert found and found.language == language, (language, found)
+    # A code file name adds to content evidence but is not enough on its own.
+    config_map = "apiVersion: v1\nkind: ConfigMap\n"
+    assert detect_source_code(config_map) is None
+    assert "code_extension" in detect_source_code(config_map, file_name="deploy/cm.yaml").signals
+    assert detect_source_code("hello\nworld", file_name="notes.py") is None
+
+
+def test_source_code_signatures_ast_and_org_sensitivity():
+    import re
+
+    from src.dual.dlp_detector import OrgContext
+
+    py = detect_source_code("import os\n\n@app.route('/x')\ndef main():\n    try:\n        return os.getcwd()\n"
+                            "    except OSError:\n        raise\n")
+    assert py.ast_verified and py.code_confidence == 100 and py.sensitivity == 0
+    assert {"language_marker", "exception_handling"} <= set(py.signals)
+    # Python-looking prose neither parses nor reaches the monitor tier.
+    assert detect_source_code("Here is what happened:\nWe need to fix it:\nimport this right away\nOk:") is None
+    cs = detect_source_code("[Authorize]\npublic class HomeController : Controller {\n  [HttpGet]\n"
+                            "  public IActionResult Index() {\n    return View();\n  }\n}\n")
+    assert cs.language == "java/c#" and {"language_marker", "call_block"} <= set(cs.signals)
+
+    java = ("package com.acme.billing;\nimport java.util.List;\n@Service\npublic class Billing {\n"
+            "  public void run() {\n    String url = \"https://db01.acme.com/billing\";\n  }\n}\n")
+    generic = detect_source_code(java)
+    assert generic.sensitivity == 0 and generic.tier == "alert"
+    org = OrgContext.build(["acme.com"], ["com.acme"], ["acme/payments-api"], re.compile(r"(?i)\bnightjar\b"))
+    owned = detect_source_code(java, org=org)
+    assert owned.code_confidence == generic.code_confidence
+    assert {"internal_namespace", "internal_host"} <= set(owned.signals) and owned.sensitivity == 45
+
+    js = ("// Nightjar sync, see acme/payments-api\nconst db = require('pg');\nconst host = 'pg01.corp';\n"
+          "const token = 'Zx9kQ2mP8vL4nR7tW1yB3cD6';\nfunction go() {\n  return db.connect(host);\n}\n")
+    risky = detect_source_code(js, org=org)
+    assert {"high_entropy_string", "internal_repository", "internal_host", "project_name"} <= set(risky.signals)
+    assert risky.sensitivity == 100 and risky.tier == "review" and risky.severity == Severity.HIGH
+
+
+async def test_source_code_inside_json_and_base64_is_detected():
+    import base64
+
+    from src.dual.normalize import normalize
+
+    code = "import os\n\ndef main():\n    x = os.getcwd()\n    return x\n"
+    body = json.dumps({"prompt": code, "file": base64.b64encode(code.encode() * 20).decode()}).encode()
+    norm = normalize("/v1/chat", [], [], body, "application/json")
+    result = await DLPDetector(use_presidio=False).analyze(norm.segments)
+    where = {norm.segment(f.segment_id).location for f in result.findings if f.entity_type == "SOURCE_CODE"}
+    assert where == {"body:$.prompt", "body:$.file#decoded:base64"}
+
+
+async def test_source_code_finding_uses_upload_file_name():
+    from src.dual.normalize import normalize
+
+    body = (b"--b1\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cm.yaml\"\r\n"
+            b"Content-Type: text/plain\r\n\r\napiVersion: v1\nkind: ConfigMap\n\r\n--b1--\r\n")
+    norm = normalize("/upload", [], [], body, "multipart/form-data; boundary=b1")
+    assert any(s.file_name == "cm.yaml" for s in norm.segments)
+    result = await DLPDetector(use_presidio=False).analyze(norm.segments)
+    code = [f for f in result.findings if f.entity_type == "SOURCE_CODE"]
+    assert code and code[0].severity == Severity.LOW and "monitor" in code[0].reason
 
 
 def _docx(custom_xml: str | None = None) -> bytes:

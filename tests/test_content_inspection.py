@@ -266,6 +266,108 @@ def test_mid_file_chunk_is_unidentified():
     UPLOADS.clear()
 
 
+def _secret_text() -> bytes:
+    return f"customer card {CARD}\n".encode() + bytes(range(256)).hex().encode() * 40
+
+
+def _gzip(data: bytes) -> bytes:
+    import gzip
+
+    return gzip.compress(data)
+
+
+def _tar(data: bytes) -> bytes:
+    import tarfile
+
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tf:
+        info = tarfile.TarInfo("notes.txt")
+        info.size = len(data)
+        tf.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _deflated_zip(data: bytes) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("notes.txt", data)
+    return out.getvalue()
+
+
+def _pdf(data: bytes) -> bytes:
+    import zlib
+
+    return (b"%PDF-1.4\n1 0 obj<</Filter/FlateDecode>>stream\n" + zlib.compress(b"BT (" + data[:40] + b") Tj ET")
+            + b"\nendstream\nendobj\n" + data[40:] + b"\n%%EOF\n")
+
+
+@pytest.mark.parametrize("pack", [
+    _gzip,
+    lambda d: __import__("lzma").compress(d),
+    _tar,
+    _deflated_zip,
+    _pdf,
+])
+@pytest.mark.parametrize("headers", [
+    lambda n: [("Content-Range", f"bytes 0-{n - 1}/*")],
+    lambda n: [("Content-Range", f"bytes 0-{n - 1}/999999999")],
+    lambda n: [("Upload-Offset", "0")],
+])
+def test_chunk_of_unfinished_upload_is_inspected_now(pack, headers):
+    """A sender that never sends the rest of a file must not get its first
+    chunk past uninspected."""
+    UPLOADS.clear()
+    data = pack(_secret_text())
+    chunk = data[:max(len(data) * 2 // 3, 200)]
+    norm = normalize("/up", [], [("Host", "u.example")] + headers(len(chunk)), chunk, "application/octet-stream")
+    assert CARD in _texts(norm)
+    assert not any(code == "upload_chunk_uninspectable" for _k, _l, code in norm.unscannable)
+    UPLOADS.clear()
+
+
+def test_later_chunks_inspect_only_new_text():
+    UPLOADS.clear()
+    data = _tar(_secret_text() + b"\nsecond half ssn 078-05-1120\n")
+    cut = 1024
+    headers = [("Host", "u.example"), ("Upload-Length", str(len(data) * 10))]
+    first = normalize("/f", [], headers + [("Upload-Offset", "0")], data[:cut], "application/offset+octet-stream")
+    second = normalize("/f", [], headers + [("Upload-Offset", str(cut))], data[cut:], "application/offset+octet-stream")
+    assert CARD in _texts(first) and "078-05-1120" in _texts(second)
+    assert CARD not in _texts(second)
+    UPLOADS.clear()
+
+
+@pytest.mark.parametrize("chunk", [
+    b"7z\xbc\xaf\x27\x1c\x00\x04" + bytes(range(256)) * 4,
+    __import__("bz2").compress(_secret_text())[:200],
+])
+def test_chunk_of_opaque_archive_fails_closed(chunk):
+    UPLOADS.clear()
+    norm = normalize("/up", [], [("Host", "u.example"), ("Content-Range", f"bytes 0-{len(chunk) - 1}/*")],
+                     chunk, "application/octet-stream")
+    assert ("unsupported", "upload:chunk", "upload_chunk_uninspectable") in norm.unscannable
+    UPLOADS.clear()
+
+
+@pytest.mark.parametrize("body", [
+    b"card " + CARD.encode() + b"\r\n--b1\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b1--\r\n",
+    b"--b1\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b1--\r\ncard " + CARD.encode() + b"\r\n",
+    b"--b1\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b1--\r\n--b1\r\n"
+    b"Content-Disposition: form-data; name=\"b\"\r\n\r\ncard " + CARD.encode() + b"\r\n--b1--\r\n",
+])
+def test_multipart_content_outside_the_parts_is_inspected(body):
+    norm = normalize("/upload", [], [], body, "multipart/form-data; boundary=b1")
+    seg = next(s for s in norm.segments if CARD in s.text)
+    assert seg.location.startswith("multipart:") and not seg.maskable
+
+
+def test_derived_budget_exhaustion_fails_closed():
+    padding = [base64.b64encode(f"harmless note number {i:04d} here".encode()).decode() for i in range(600)]
+    norm = normalize("/chat", [], [], json.dumps({"items": padding}).encode(), "application/json")
+    assert ("oversized", "decoded", "derived_budget_exhausted") in norm.unscannable
+    assert _decision(norm, []).action == Action.BLOCK
+
+
 # ------------------------------------------------------------ obfuscation
 
 

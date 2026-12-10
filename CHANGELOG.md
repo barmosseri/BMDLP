@@ -29,6 +29,44 @@ All notable changes to this project will be documented in this file.
   data type, engine and action.
 
 ### Security
+- **Unfinished uploads can't pass uninspected.** A chunk of a resumable upload whose end never came (an
+  open-ended or inflated `Content-Range` total, tus `Upload-Offset` with no length, an S3 part) was held back
+  for later and let through unread. What has arrived so far is now read with every chunk; partial 7z, rar and
+  bzip2 files, which can't be read before their end, are blocked as unscannable.
+- **Multipart preamble and epilogue are inspected.** Text before the first boundary, after the closing one,
+  and parts placed after an early close were forwarded without being checked.
+- **Too many encoded values fail closed.** Once the decoding budget (500 derived segments) was spent, the
+  remaining base64 and similar values were silently left undecoded. The request is now unscannable (oversized).
+- **Cluster RPC can't be stalled by a silent connection.** The key handshake
+  now runs per connection with a 10-second deadline, instead of on the single
+  accept thread, so a local process that connects and sends nothing no longer
+  blocks every worker's calls to the coordinator.
+- **Dashboard login with a non-ASCII username** shows "Invalid username or
+  password" instead of a server error.
+- **TLS bypass follows the CONNECT target.** A bypass host listed in the SNI no
+  longer exempts a tunnel to a different host; mismatched tunnels are inspected.
+- **Host header must match the target.** On the forward proxy, a request whose
+  `Host` header names a different host than the connection is refused (400
+  `host_mismatch`), and policy, logs and AI context use the real target host.
+  The destination given to the AI engine is stripped to hostname characters.
+- **SSRF guard covers more internal ranges.** Shared address space
+  (100.64.0.0/10, including cloud metadata at 100.100.100.200), IPv6 site-local
+  (fec0::/10), any non-global address, and IPv4 addresses embedded in IPv6
+  (mapped, 6to4, Teredo) are treated as internal.
+- **SMTP senders are checked.** With `dual.smtp.internal_senders_only` (default
+  on) and `internal_domains` set, MAIL FROM and the `From` header must be in an
+  internal domain (553 / 550 otherwise).
+- **Mail headers are inspected.** Free-text headers and address display names in
+  every MIME part are scanned; a sensitive header blocks the message, since
+  masking and encryption keep headers unchanged.
+- **Disguised text on mail and REST.** Confidential terms written backwards or
+  in ROT13 are detected (keyword terms only, to avoid false positives), and
+  uuencoded blocks inside plain text are decoded and scanned.
+- **Older settings keys are locked down on start.** A `settings.key` created
+  before the Windows ACL fix kept its folder's inherited ACL; it is now limited
+  to the service account, SYSTEM and Administrators every time it is loaded.
+- **Docs workflow actions pinned to commit SHAs**, like the other workflows.
+- **filelock 4.4.2** in `poetry.lock` (local lock-race CVEs fixed in 4.3.0).
 - **Requests that could not be inspected are blocked instead of forwarded.**
   An unsupported `Content-Encoding` (`x-gzip`, `gzip, identity`, ...), a
   charset other than UTF-8 / ASCII / ISO-8859-1, UTF-16/32 JSON carrying
@@ -118,6 +156,9 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 - HTTPS through an authenticated proxy: requests inside a CONNECT tunnel that
   was authorised no longer get 407.
+- Dashboard: signing in now survives a restart (e.g. the automatic restart after
+  a source change), so admins are no longer sent back to the login page.
+  Session ids are kept hashed in the encrypted settings; logout still revokes.
 
 ## [4.0.3] - 2026-10-31
 

@@ -139,6 +139,29 @@ async def test_gemma_disabled_blocks_in_strict_mode(engine, tmp_path):
     assert f.response.status_code == 403
 
 
+async def test_page_load_does_not_need_gemma_in_strict_mode(engine, tmp_path):
+    calls = []
+
+    async def rate_limited(body):
+        calls.append(body)
+        raise RuntimeError("429 Too Many Requests")
+
+    addon = make_addon(engine, tmp_path, transport=rate_limited)
+    f = tflow.tflow()
+    f.request.method, f.request.host, f.request.path = "GET", "www.youtube.com", "/watch?v=dQw4w9WgXcQ"
+    f.request.content = b""
+    await addon.request(f)
+    assert f.response is None and _event(addon)["action"] == "allow" and not calls
+
+    # A GenAI app is still checked by both engines, even without a body.
+    g = tflow.tflow()
+    g.request.method, g.request.host, g.request.path = "GET", "chatgpt.com", "/?q=hello"
+    g.request.content = b""
+    await addon.request(g)
+    assert g.response.status_code == 403
+    assert any(r.startswith("ENGINE_FAILURE:gemma") for r in _event(addon)["reasons"])
+
+
 async def test_rules_mode_applies_policy_without_gemma(engine, tmp_path):
     async def must_not_call(body):
         raise AssertionError("Gemma must not be called in rules mode")
@@ -322,6 +345,8 @@ def test_dashboard_requires_login(dash):
     assert client.get("/api/health").json()["status"] == "ok"
     r = client.post("/login", data={"username": "admin", "password": "wrong"})
     assert "Invalid" in r.text
+    r = client.post("/login", data={"username": "ädmin", "password": "wrong"})
+    assert r.status_code == 200 and "Invalid" in r.text
 
 
 def test_logout_revokes_the_session_cookie(dash):
@@ -333,6 +358,18 @@ def test_logout_revokes_the_session_cookie(dash):
     r = client.get("/", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].endswith("/login")
 
+
+def test_session_survives_a_dashboard_restart(dash):
+    client, runtime = dash
+    csrf = _login(client)
+    cookie = client.cookies.get("didlp_session")
+    restarted = TestClient(create_app(runtime))
+    restarted.cookies.set("didlp_session", cookie)
+    assert restarted.get("/", follow_redirects=False).status_code == 200
+    assert restarted.post("/logout", data={"csrf": csrf}, follow_redirects=False).status_code == 303
+    again = TestClient(create_app(runtime))
+    again.cookies.set("didlp_session", cookie)
+    assert again.get("/", follow_redirects=False).status_code == 303
 
 def test_dashboard_checks_host_and_sets_security_headers(engine, tmp_path):
     addon = make_addon(engine, tmp_path)

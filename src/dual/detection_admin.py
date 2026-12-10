@@ -62,7 +62,10 @@ class DetectionServices:
         detector.ip_markers = det_cfg.ip_markers
         detector.source_code = det_cfg.source_code
         detector.source_code_min_lines = det_cfg.source_code_min_lines
+        detector.source_code_min_score = det_cfg.source_code_min_score
         detector.set_code_names(self.code_names())
+        detector.set_org_context(det_cfg.internal_domains, det_cfg.internal_namespaces,
+                                 det_cfg.internal_repositories)
         self.labeler = self._build_labeler()
         labels_module.configure(self.labeler)
 

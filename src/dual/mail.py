@@ -43,7 +43,7 @@ from dataclasses import dataclass, field
 from email import policy as email_policy
 from email.message import EmailMessage
 from email.parser import BytesParser
-from email.utils import formatdate, make_msgid, parseaddr
+from email.utils import collapse_rfc2231_value, formatdate, getaddresses, make_msgid, parseaddr
 from html.parser import HTMLParser
 
 from src.dual.models import Action
@@ -153,6 +153,40 @@ def parse_mail(raw: bytes) -> ParsedMail:
                 data = part.as_bytes()
             parsed.attachments.append((_attachment_name(part, len(parsed.attachments) + 1), data))
     return parsed
+
+
+# Machine-added routing and structure headers; long base64 signatures in them
+# would only produce false positives.
+_UNSCANNED_HEADERS = frozenset({
+    "subject", "received", "received-spf", "dkim-signature", "authentication-results", "return-path",
+    "mime-version", "content-transfer-encoding", "date", "message-id", "in-reply-to", "references",
+})
+_ADDRESS_HEADERS = frozenset({"from", "to", "cc", "bcc", "reply-to", "sender", "resent-from", "resent-to"})
+
+
+def header_texts(message: EmailMessage) -> list[tuple[str, str]]:
+    """Header text a sender controls, from the message and each MIME part:
+    display names of address headers and the value of every other header.
+    The addresses themselves are routing data, not content."""
+    lines: list[str] = []
+    for part in message.walk():
+        for name, value in part.items():
+            key = name.lower()
+            if key in _UNSCANNED_HEADERS or key.startswith("arc-"):
+                continue
+            try:
+                text = str(value)
+            except Exception:
+                text = ""
+            if key in _ADDRESS_HEADERS:
+                text = " ".join(n for n, _ in getaddresses([text]) if n)
+            elif key in ("content-type", "content-disposition"):
+                # Only the sender-chosen names; the boundary is random digits.
+                params = part.get_params(header=name) or []
+                text = " ".join(collapse_rfc2231_value(v) for k, v in params[1:] if k.lower() in ("name", "filename"))
+            if text.strip():
+                lines.append(f"{name}: {text}")
+    return [("headers", "\n".join(lines))] if lines else []
 
 
 def domain_of(address: str) -> str:
@@ -564,6 +598,8 @@ class _Handler:
     async def handle_MAIL(self, server, session, envelope, address, mail_options):
         if not self._allowed(session):
             return "530 5.7.0 Authentication required"
+        if address and not self.relay.sender_allowed(address):
+            return "553 5.7.1 Sender address is not in one of this organization's mail domains"
         envelope.mail_from = address
         envelope.mail_options.extend(mail_options)
         return "250 OK"
@@ -660,6 +696,15 @@ class MailRelay:
             addr = addr.ipv4_mapped
         return any(addr in n for n in self._networks if n.version == addr.version)
 
+    def sender_allowed(self, address: str) -> bool:
+        domains = self._internal_domains()
+        if not self.cfg.internal_senders_only or not domains:
+            return True
+        return _is_internal(address, domains)
+
+    def _internal_domains(self) -> set[str]:
+        return {d.lower().lstrip("@.") for d in self.cfg.internal_domains}
+
     def status(self) -> dict:
         return {"enabled": True, "listening": self.controller is not None, "host": self.cfg.host,
                 "port": self.cfg.port, "next_hop": self.cfg.next_hop.mode, "queued": self.queue.size(),
@@ -670,7 +715,7 @@ class MailRelay:
     async def process(self, mail_from: str, rcpts: list[str], raw: bytes, client: str = "") -> str:
         """Inspect one message and act on it; returns the SMTP reply."""
         self.counters["received"] += 1
-        internal_domains = {d.lower().lstrip("@.") for d in self.cfg.internal_domains}
+        internal_domains = self._internal_domains()
         internal = [r for r in rcpts if _is_internal(r, internal_domains)]
         external = [r for r in rcpts if r not in internal]
         if not external and not self.cfg.inspect_internal:
@@ -679,18 +724,29 @@ class MailRelay:
             return "250 2.0.0 Message accepted for delivery"
 
         parsed = await asyncio.to_thread(parse_mail, raw)
+        if parsed.sender and not self.sender_allowed(parsed.sender):
+            self.counters["blocked"] += 1
+            return "550 5.7.1 The From address is not in one of this organization's mail domains"
+        headers = header_texts(parsed.message)
         texts = [("subject", parsed.subject)] + [(f"body{i}", text) for i, (_, text, _) in enumerate(parsed.bodies)]
+        texts += headers
         extra = self._extra(mail_from or parsed.sender, rcpts, parsed, raw, bool(external))
         destination = ",".join(sorted({domain_of(r) for r in (external or internal)}))
-        result, _norm, text_ids = await self.runtime.inspect_content(
+        result, norm, text_ids = await self.runtime.inspect_content(
             texts, parsed.attachments, "smtp-" + uuid.uuid4().hex[:12], destination, client, extra=extra)
         parsed.subject_segment = text_ids[0] if text_ids else None
+        header_locs = {f"multipart[{i}]" for i in range(len(texts) - len(headers), len(texts))}
+        where = {s.id: s.location.partition("#")[0] for s in norm.segments}
+        header_hit = any(where.get(c.segment_id) in header_locs for c in result.decision.findings)
 
         outcomes = {}
         if external:
             outcomes["external"] = self._outcome(result, self.cfg.on_sensitive, mail_from)
         if internal:
             outcomes["internal"] = self._outcome(result, self.cfg.internal_on_sensitive, mail_from)
+        if header_hit:
+            # Headers travel unchanged through masking and partly onto the encrypted copy.
+            outcomes = {k: "block" if v in ("mask", "encrypt") else v for k, v in outcomes.items()}
         if "block" in outcomes.values():
             reply = self._block(result, mail_from, parsed)
         elif "hold" in outcomes.values():
@@ -699,8 +755,7 @@ class MailRelay:
             reply = self._deliver(result, mail_from, {"external": external, "internal": internal},
                                   outcomes, raw, parsed, text_ids)
         result.event.setdefault("mail", {})["outcome"] = "+".join(sorted(set(outcomes.values())))
-        self.runtime.alerts.notify(result.event)
-        self.runtime.publish_notice(result)
+        self.runtime.finalize(result)
         return reply
 
     def _extra(self, sender: str, rcpts: list[str], parsed: ParsedMail, raw: bytes, external: bool) -> dict:
@@ -761,7 +816,7 @@ class MailRelay:
         parsed = parse_mail(raw)  # a fresh copy to rewrite
         subject = result.replacements.get(text_ids[0]) if text_ids and text_ids[0] else None
         masked = {i - 1: result.replacements[sid] for i, sid in enumerate(text_ids)
-                  if i > 0 and sid and sid in result.replacements}
+                  if 0 < i <= len(parsed.bodies) and sid and sid in result.replacements}
         return apply_masks(parsed, masked, subject)
 
     @staticmethod

@@ -11,6 +11,7 @@ import re
 import socket
 import sys
 import urllib.parse
+import zlib
 from pathlib import Path
 
 # mitmdump loads this file by path, so `from src...` below resolved only
@@ -24,6 +25,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from mitmproxy import ctx, http  # noqa: E402
+from mitmproxy.net.http.url import parse_authority  # noqa: E402
 from src import __version__ as AIDLP_VERSION  # noqa: E402
 from src import deep_inspect  # noqa: E402
 from src.deep_inspect import ExtractionError  # noqa: E402
@@ -162,6 +164,27 @@ def _looks_binary(content: bytes) -> bool:
 # stacked `gzip, identity`, an invented token -- made reading the body raise
 # outside the fail-closed path, and mitmproxy then forwarded it unredacted.
 SUPPORTED_CONTENT_ENCODINGS = frozenset({"", "identity", "gzip", "deflate", "br", "zstd"})
+
+
+def _whole_body(raw: bytes, encoding: str, limit: int) -> bytes | None:
+    """The body as an upstream decodes it, for the encodings where that can
+    differ from mitmproxy's reading: gzip (every member, not just the first)
+    and deflate (whose trailing bytes mitmproxy silently drops). Raises
+    ValueError when bytes follow the compressed data."""
+    if not raw or encoding not in ("gzip", "deflate"):
+        return None
+    if encoding == "gzip":
+        return deep_inspect.decompress_members("gzip", raw, limit + 1)[0]
+    for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+        decoder = zlib.decompressobj(wbits)
+        try:
+            body = decoder.decompress(raw, limit + 1)
+        except zlib.error:
+            continue
+        if decoder.eof and decoder.unused_data.strip(b"\0"):
+            raise ValueError("data after the compressed body")
+        return body
+    return None
 
 # Charsets the body may be declared in. Each is ASCII-compatible, so what we
 # inspect is what an upstream that ignores the charset parameter would read.
@@ -366,11 +389,25 @@ REDACTED_HEADER_NAME = "X-AIDLP-Redacted-Header"
 HEALTH_HOSTS = frozenset({"aidlp", "aidlp.health"})
 
 
+_SITE_LOCAL_V6 = ipaddress.ip_network("fec0::/10")
+
+
 def _is_internal_address(ip) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        embedded = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if embedded is not None:
+            if _is_internal_address(embedded):
+                return True
+            if ip.ipv4_mapped:
+                ip = embedded
+        # Deprecated site-local, not flagged by every Python version.
+        if isinstance(ip, ipaddress.IPv6Address) and ip in _SITE_LOCAL_V6:
+            return True
     return (
-        ip.is_private
+        # Shared address space (100.64.0.0/10: CGNAT, Tailscale, cloud
+        # metadata such as 100.100.100.200) is neither private nor global.
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_multicast
@@ -576,7 +613,25 @@ def _kill(flow) -> None:
 
 def _loggable_url(request: http.Request) -> str:
     """Scheme, host and path only: query keys and values never reach logs."""
-    return f"{request.scheme}://{request.pretty_host}{request.path.split('?')[0]}"
+    return f"{request.scheme}://{request.host}{request.path.split('?')[0]}"
+
+
+def _host_header_mismatch(flow) -> bool:
+    """The Host header (or HTTP/2 :authority) names a host other than the
+    one the request is actually sent to. Policy and records use the real
+    target, so a decoy Host header only serves to mislead."""
+    mode = getattr(getattr(flow.client_conn, "proxy_mode", None), "type_name", "regular")
+    if mode not in ("regular", "upstream"):
+        return False
+    req = flow.request
+    claimed = req.host_header
+    if not claimed:
+        return False
+    try:
+        name, _port = parse_authority(claimed, check=True)
+    except ValueError:
+        return True
+    return name.lower().rstrip(".") != (req.host or "").lower().rstrip(".")
 
 
 class DLPAddon:
@@ -983,11 +1038,16 @@ class DLPAddon:
         return None
 
     def tls_clienthello(self, data):
+        # Decided by the authorised CONNECT target, which is where the raw
+        # bytes of a bypassed connection go. The SNI is client-chosen: one
+        # that names a different host is never trusted to skip inspection.
         try:
-            host = data.client_hello.sni or ""
-            if not host and data.context.server.address:
-                host = str(data.context.server.address[0])
+            sni = (data.client_hello.sni or "").lower().rstrip(".")
+            address = data.context.server.address
+            host = str(address[0]).lower().rstrip(".") if address else ""
         except AttributeError:
+            return
+        if sni and sni != host:
             return
         reason = self.tls_bypass_reason(host)
         if reason is None:
@@ -1079,6 +1139,10 @@ class DLPAddon:
             _block(flow, *refusal)
             return
 
+        if _host_header_mismatch(flow):
+            _block(flow, 400, "host_mismatch", "Host header does not match the request target")
+            return
+
         # Counted before the inspection gate below: a request with neither a
         # body nor a query string used to pass through completely
         # untelemetered, so traffic dashboards silently undercounted.
@@ -1112,6 +1176,17 @@ class DLPAddon:
         # Raises on a corrupt body for a supported encoding; request() turns
         # that into a block.
         content = flow.request.content
+        try:
+            whole = _whole_body(flow.request.raw_content or b"", encoding, MAX_BODY_BYTES)
+        except (ValueError, zlib.error):
+            _block(flow, 415, "corrupt_content_encoding", "The compressed body has data after its end")
+            return
+        if whole is not None and whole != content:
+            # mitmproxy decodes only the first gzip member; an upstream reads
+            # them all. Forwarded as one member, so it reads what was inspected.
+            content = whole
+            if len(whole) <= MAX_BODY_BYTES:
+                flow.request.content = whole
 
         # Request Buffering Limit
         if content and len(content) > MAX_BODY_BYTES:

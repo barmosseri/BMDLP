@@ -151,6 +151,26 @@ class ProxyConfig(BaseModel):
     # When the proxy is down: false = no Internet (fail closed), true = go direct.
     pac_fallback_direct: bool = False
 
+    # Proxy worker processes. Inspection is CPU-bound and Python runs it on
+    # one core per process, so several workers use several cores. 1 = one
+    # process (the proxy, dashboard and state together). 0 = automatic:
+    # half the CPU cores, at most 8. With more than one, worker 1 listens on
+    # `port` and the others on worker_base_port, worker_base_port+1, ...;
+    # the PAC file gives each client a fixed worker. A coordinator process
+    # keeps the shared state (events, cases, profiles, identities) and the
+    # dashboard. Each worker needs ~0.5 GB of RAM (spaCy for Presidio).
+    workers: int = Field(1, ge=0, le=64)
+    worker_base_port: int = Field(8090, ge=1, le=65535)
+
+    def worker_count(self) -> int:
+        if self.workers:
+            return self.workers
+        return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+    def worker_ports(self) -> List[int]:
+        n = self.worker_count()
+        return [self.port] + [self.worker_base_port + i for i in range(n - 1)]
+
     @field_validator("trusted_networks")
     @classmethod
     def _check_networks(cls, value: List[str]) -> List[str]:
@@ -359,8 +379,13 @@ class DetectionConfig(BaseModel):
 
     ip_markers: bool = True  # CONFIDENTIAL / PROPRIETARY / TRADE SECRET markings, patent markers
     source_code: bool = True  # source code heuristics
-    source_code_min_lines: int = Field(8, ge=2)
+    source_code_min_lines: int = Field(8, ge=2)  # code lines that are always at least the alert tier
+    source_code_min_score: int = Field(4, ge=1)  # report from this score (4 monitor, 7 alert, 10 review)
     code_names: List[str] = Field(default_factory=list)  # internal project code names
+    # Identifiers that mark source code as the organisation's own (raise its data sensitivity).
+    internal_domains: List[str] = Field(default_factory=list)  # e.g. acme.com, acme-corp.net
+    internal_namespaces: List[str] = Field(default_factory=list)  # e.g. com.acme, Acme.Payments, @acme/
+    internal_repositories: List[str] = Field(default_factory=list)  # e.g. acme/payments-api, git.acme.com
     edm_min_fields: int = Field(2, ge=1)  # fields of one record that must match together
     edm_window: int = Field(300, ge=10)  # characters within which those fields must appear
     fingerprint_k: int = Field(5, ge=2, le=20)  # words per shingle
@@ -438,6 +463,10 @@ class SmtpConfig(BaseModel):
     allowed_networks: List[str] = Field(default_factory=lambda: ["127.0.0.0/8", "::1/128"])
     # Your own mail domains. Mail only to these is internal.
     internal_domains: List[str] = Field(default_factory=list)
+    # Accept only senders (MAIL FROM and the From header) in internal_domains, so
+    # an outside mailbox cannot receive the password for encrypted mail. Applies
+    # only when internal_domains is set.
+    internal_senders_only: bool = True
     inspect_internal: bool = True
     # What happens to sensitive mail going outside: encrypt it, block it, mask the
     # text where possible (else encrypt), or only alert.

@@ -221,7 +221,7 @@ def clean_filters(params) -> dict:
 def filter_events(events: list[dict], f: dict, now: float | None = None) -> list[dict]:
     now = time.time() if now is None else now
     preds = [(MATCHERS[k], v) for k, v in f.items() if k in MATCHERS]
-    lo = now - charts.RANGES[f["range"]][0] if "range" in f else None
+    lo = charts.range_bounds(f["range"], now)[0] if "range" in f else None
     lo = max(lo or 0, float(f["since"])) if "since" in f else lo
     hi = float(f["until"]) if "until" in f else None
 
@@ -656,7 +656,10 @@ def overview(events: list[dict], range_key: str, now: float | None = None, capac
     in_range = [e for e in events if fr["start"] <= (e.get("ts") or 0) < fr["end"]]
     oldest = min((e.get("ts") or now for e in events), default=now)
     truncated = bool(capacity and len(events) >= capacity and oldest > fr["start"])
-    use_rollup = rollup is not None and (rng in ("7d", "30d") or truncated)
+    # The in-memory buffer starts empty after a restart; hourly ranges whose start it
+    # does not reach (e.g. earlier today) come from the on-disk rollup instead.
+    memory_short = fr["step"] % 3600 == 0 and oldest > fr["start"]
+    use_rollup = rollup is not None and (rng in ("7d", "30d") or truncated or memory_short)
     buckets = rollup.buckets(fr) if use_rollup else bucketize(in_range, fr)
     tot = _total(buckets)
     a = tot.get("a") or {}

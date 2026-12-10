@@ -24,12 +24,13 @@ COLORS = {
 }
 # span seconds, bucket seconds, label every N buckets, label format
 RANGES = {
-    "1h": (3600, 60, 10, "%H:%M"),
-    "24h": (86400, 3600, 3, "%H:%M"),
-    "7d": (7 * 86400, 6 * 3600, 4, "%a %d"),
     "30d": (30 * 86400, 86400, 5, "%b %d"),
+    "7d": (7 * 86400, 6 * 3600, 4, "%a %d"),
+    "24h": (86400, 3600, 3, "%H:%M"),
+    "today": (86400, 3600, 3, "%H:%M"),
+    "1h": (3600, 60, 10, "%H:%M"),
 }
-RANGE_LABELS = {"1h": "Last hour", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days"}
+RANGE_LABELS = {"30d": "Last 30 days", "7d": "Last 7 days", "24h": "Last 24 hours", "today": "Today", "1h": "Last hour"}
 INK, GRAPHITE, RULE = "#121212", "#5a5a5a", "#d4d4d4"
 FONT = 'font-family="Bahnschrift,Arial Narrow,sans-serif"'
 EMPTY = Markup('<p class="empty">No traffic in this period yet.</p>')
@@ -351,13 +352,28 @@ def latency(lat: list[list[float]], starts: list[float], every: int, fmt: str, l
     return lines(series, starts, every, fmt, label, fmt_val=lambda v: f"{v:.0f}", link=link, note="ms per interval:")
 
 
+def day_start(now: float) -> float:
+    """Local midnight at the start of the day containing `now`."""
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def range_bounds(range_key: str, now: float) -> tuple[float, float]:
+    """[start, end) of a range: "today" runs midnight to midnight, others end at the current bucket."""
+    span, step = RANGES[range_key][:2]
+    if range_key == "today":
+        start = day_start(now)
+        return start, start + span
+    off = time.localtime(now).tm_gmtoff
+    end = (math.floor((now + off) / step) + 1) * step - off
+    return end - span, end
+
+
 def frame(range_key: str, now: float) -> dict:
     """Bucket layout of a range: aligned to local time, newest bucket last."""
     range_key = range_key if range_key in RANGES else "24h"
     span, step, every, fmt = RANGES[range_key]
-    off = time.localtime(now).tm_gmtoff
-    end = (math.floor((now + off) / step) + 1) * step - off
-    start = end - span
+    start, end = range_bounds(range_key, now)
     n = span // step
     return {"range": range_key, "span": span, "step": step, "every": every, "fmt": fmt, "start": start,
             "end": end, "n": n, "starts": [start + i * step for i in range(n)]}
@@ -368,9 +384,7 @@ def build(events: list[dict], range_key: str = "24h", now: float | None = None, 
     range_key = range_key if range_key in RANGES else "24h"
     span, step, every, fmt = RANGES[range_key]
     now = time.time() if now is None else now
-    off = time.localtime(now).tm_gmtoff
-    end = (math.floor((now + off) / step) + 1) * step - off
-    start = end - span
+    start, end = range_bounds(range_key, now)
     n = span // step
     starts = [start + i * step for i in range(n)]
     buckets = [Counter() for _ in range(n)]

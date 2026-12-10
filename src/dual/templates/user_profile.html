@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block live %} data-live{% endblock %}
 {% macro keep() %}<input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="reason" value="{{ reason }}"><input type="hidden" name="note" value="{{ note }}">{% endmacro %}
 {% block body %}
 {% set lv = risk.level or "low" %}

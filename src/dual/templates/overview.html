@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block live %} data-live{% endblock %}
 {% block body %}
 {% set r = ov.range %}
 <div class="head"><h2>Overview</h2>
 <span class="live{% if not ov.total and not stats.counters %} off{% endif %}"><i></i>Live monitoring</span>
-<span class="muted">Refreshes every 10 seconds. Up {{ stats.uptime_s | duration }}. <a href="/cases">{{ open_cases }} open case{{ "" if open_cases == 1 else "s" }}</a>.</span></div>
+<span class="muted">Updates live as traffic arrives. Up {{ stats.uptime_s | duration }}. <a href="/cases">{{ open_cases }} open case{{ "" if open_cases == 1 else "s" }}</a>.</span></div>
 {% if mode == "dual_strict" and not gemma.enabled %}<div class="warn">Mode is <b>dual_strict</b> but the Gemma engine is off, so every request is being blocked (ENGINE_FAILURE). Set it up in <a href="/settings">Settings</a>.</div>{% endif %}
 <div class="tbar" id="traffic">
 <span class="seg">{% for k, label in ov.ranges.items() %}<a href="/?range={{ k }}#traffic"{% if k == r %} class="on"{% endif %}>{{ label }}</a>{% endfor %}</span>

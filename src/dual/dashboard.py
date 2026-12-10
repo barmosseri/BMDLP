@@ -35,7 +35,7 @@ import urllib.parse
 from pathlib import Path
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from markupsafe import Markup, escape
@@ -51,6 +51,7 @@ from src.dual.runtime import MODES, DualRuntime
 from src.dual.store import LABELS
 
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+LIVE_JS = Path(__file__).parent / "static" / "live.js"
 
 
 def _when(ts) -> str:
@@ -195,10 +196,21 @@ def create_app(  # noqa: C901
         runtime.settings.update("session_secret", secret)
     signer = URLSafeTimedSerializer(secret, salt="didlp-session")
     attempts: dict[str, list[float]] = {}
-    # Server-side session ids: logout (and a restart) revoke the cookie even
-    # though its signature and max-age are still valid.
-    active: dict[str, float] = {}
+    # Server-side session ids: logout revokes the cookie even though its
+    # signature and max-age are still valid. Kept (hashed) in the encrypted
+    # settings so a restart, e.g. after a source change, keeps admins signed in.
+    now = time.time()
+    stored = runtime.settings.get("dashboard_sessions") or {}
+    active: dict[str, float] = {
+        k: float(v) for k, v in stored.items() if isinstance(v, (int, float)) and v > now
+    } if isinstance(stored, dict) else {}
     lock = threading.Lock()
+
+    def sid_key(sid: str) -> str:
+        return hashlib.sha256(sid.encode()).hexdigest()
+
+    def persist_sessions() -> None:
+        runtime.settings.update("dashboard_sessions", dict(active))
 
     def session(request: Request) -> dict | None:
         raw = request.cookies.get(COOKIE)
@@ -209,7 +221,7 @@ def create_app(  # noqa: C901
         except BadSignature:
             return None
         with lock:
-            expires = active.get(s.get("sid", "")) if isinstance(s, dict) else None
+            expires = active.get(sid_key(str(s.get("sid", "")))) if isinstance(s, dict) else None
         return s if expires and expires > time.time() else None
 
     def require(request: Request) -> dict:
@@ -286,7 +298,9 @@ def create_app(  # noqa: C901
                 return render(request, "login.html", None, error="Too many attempts; wait a few minutes.")
             recent.append(now)
         admin = runtime.settings.get("admin") or {}
-        ok = hmac.compare_digest(username, admin.get("user", "")) and check_password(password, admin)
+        # Bytes: compare_digest rejects non-ASCII str with a TypeError (a 500).
+        ok = hmac.compare_digest(username.encode("utf-8"), str(admin.get("user", "")).encode("utf-8")) \
+            and check_password(password, admin)
         if not ok:
             runtime.siem.audit("login", user=username[:100], src=client, outcome="failure", reason="bad_credentials")
             return render(request, "login.html", None, error="Invalid username or password.")
@@ -297,7 +311,8 @@ def create_app(  # noqa: C901
             for k in [k for k, exp in active.items() if exp <= now]:
                 active.pop(k)
             sid = secrets.token_urlsafe(24)
-            active[sid] = now + SESSION_TTL
+            active[sid_key(sid)] = now + SESSION_TTL
+            persist_sessions()
         resp = RedirectResponse("/", status_code=303)
         resp.set_cookie(
             COOKIE,
@@ -311,10 +326,26 @@ def create_app(  # noqa: C901
         s = require(request)
         check_csrf(s, csrf)
         with lock:
-            active.pop(s.get("sid", ""), None)
+            active.pop(sid_key(str(s.get("sid", ""))), None)
+            persist_sessions()
         resp = RedirectResponse("/login", status_code=303)
         resp.delete_cookie(COOKIE)
         return resp
+
+    # ---------------------------------------------------------------- live
+
+    @app.get("/live.js")
+    async def live_js():
+        return Response(LIVE_JS.read_bytes(), media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/live")
+    async def live(request: Request):
+        """Fingerprint of everything live pages show; it changes when they need re-rendering."""
+        require(request)
+        cases = runtime.cases.list(None)
+        v = f"{getattr(runtime.events, 'version', 0)}-{len(cases)}-{sum(c['status'] == 'closed' for c in cases)}"
+        return JSONResponse({"v": v}, headers={"Cache-Control": "no-store"})
 
     # --------------------------------------------------------------- pages
 

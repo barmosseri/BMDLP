@@ -99,6 +99,17 @@ def test_rollup_survives_restart(tmp_path):
     assert ov["from_rollup"] and ov["total"] == 5 and ov["exfil"]["up"] == 4650
 
 
+def test_24h_and_today_use_rollup_when_memory_is_short(tmp_path):
+    r = analytics.Rollup(tmp_path / "rollup.json")
+    for e in EVENTS:
+        r.add(e)
+    for rng in ("24h", "today"):
+        ov = analytics.overview([], rng, now=NOW, rollup=r)  # e.g. right after a restart
+        assert ov["from_rollup"] and ov["total"] == 5
+    held = analytics.overview(EVENTS, "1h", now=NOW, rollup=r)
+    assert not held["from_rollup"] and held["total"] == 4
+
+
 @pytest.fixture(scope="module")
 def engine():
     e = DLPEngine()
@@ -153,3 +164,22 @@ def test_edm_upload_and_remove(engine, tmp_path, monkeypatch):
     assert r.status_code in (400, 403)
     client.post("/rules/edm/remove", data={"csrf": csrf, "name": "customers"}, follow_redirects=False)
     assert not addon.runtime.detection.edm_datasets()
+
+def test_today_range_starts_at_local_midnight():
+    from src.dual import charts
+    midnight = charts.day_start(NOW)
+    fr = charts.frame("today", NOW)
+    assert (fr["start"], fr["end"], fr["n"]) == (midnight, midnight + 86400, 24)
+    events = [ev(ts=midnight - 1), ev(ts=midnight + 1)]
+    assert analytics.filter_events(events, analytics.clean_filters({"range": "today"}), NOW) == events[1:]
+
+def test_live_fingerprint_changes_with_traffic(engine, tmp_path, monkeypatch):
+    addon = make_addon(engine, tmp_path, mode="rules", gemma_enabled=False)
+    client = login(addon, monkeypatch)
+    page = client.get("/").text
+    assert '<main data-live>' in page and 'src="/live.js"' in page and 'http-equiv="refresh"' not in page
+    assert client.get("/live.js").status_code == 200
+    before = client.get("/api/live").json()["v"]
+    asyncio.run(addon.request(flow(json.dumps({"prompt": "hello there"}).encode())))
+    assert client.get("/api/live").json()["v"] != before
+    assert TestClient(create_app(addon.runtime)).get("/api/live", follow_redirects=False).status_code == 303

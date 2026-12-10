@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Metadata removal (CDR), obfuscation detection, a policy for files that can't be scanned, and
   `dual.failure_mode` (fail closed or fail open).
 
+### Fixed
+- Ordinary browsing (YouTube, news sites) was blocked as PII: browser-generated headers (`User-Agent`,
+  `sec-ch-ua*`, `sec-fetch-*` and similar) were run through NER, which read "AppleWebKit", "KHTML, like Gecko"
+  and version numbers as people, organisations, places and IP addresses. They are no longer scanned, and NER
+  names, organisations and places in URLs, headers or an embedded User-Agent no longer count as findings.
+- Dotted version numbers such as `2.20261209.01.00` were detected as phone numbers.
+- `dual_strict` no longer sends body-less requests to non-GenAI sites (page loads, images, scripts) to the AI
+  engine; the rules check them. Every page load used to need the model, so a rate-limited model blocked
+  all browsing.
+
 ## [4.0.3] - 2026-10-31
 
 ### Fixed
