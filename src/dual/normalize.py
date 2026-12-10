@@ -664,7 +664,10 @@ def _collect_strings(node, out: list) -> None:
 
 def _normalize_multipart(norm: NormalizedRequest, content: bytes, content_type: str):
     boundary = _param(content_type, "boundary")
-    if not boundary:
+    params = [p.partition("=")[0].strip().lower() for p in content_type.split(";")[1:]]
+    if not boundary or params.count("boundary") > 1:
+        # Two boundaries: parsers disagree on which applies (most take the
+        # last), so the parts we read need not be the parts delivered.
         norm.unsupported = "invalid_multipart"
         return
     norm.body_kind = "multipart"
@@ -683,8 +686,13 @@ def _normalize_multipart(norm: NormalizedRequest, content: bytes, content_type: 
     # The preamble and everything after the closing delimiter are forwarded
     # as they are; recipients may still read them, so they are inspected too.
     for location, outside in (("multipart:preamble", chunks[0]), ("multipart:epilogue", norm._multipart_tail)):
-        if outside.strip():
+        outside = outside.strip(b"\r\n")
+        if not outside.strip():
+            continue
+        if filetype.sniff(outside) in filetype.TEXT_TYPES:
             norm._add(location, outside.decode("utf-8", "replace"), maskable=False)
+        else:
+            _inspect_file(norm, outside, "", "", location)
 
 
 _PART_BOILERPLATE = {"content-type", "content-transfer-encoding", "content-length"}
@@ -1130,16 +1138,21 @@ class _PartialReader:
         return out
 
     def _zip(self, data: bytes, depth: int, ooxml: bool) -> str:
+        # Bytes between entries, extra fields and whatever follows the last
+        # entry read so far are read as strings: they reach the recipient.
         out, pos = [], 0
         while self._member():
-            pos = data.find(b"PK\x03\x04", pos)
-            if pos < 0 or pos + 30 > len(data):
+            head = data.find(b"PK\x03\x04", pos)
+            if head < 0 or head + 30 > len(data):
                 break
+            out.append(deep_inspect.binary_strings(data[pos:head]))
+            pos = head
             flags, method = struct.unpack_from("<HH", data, pos + 6)
             size = struct.unpack_from("<I", data, pos + 18)[0]
             name_len, extra_len = struct.unpack_from("<HH", data, pos + 26)
             name = data[pos + 30:pos + 30 + name_len].decode("utf-8", "replace")
             start = pos + 30 + name_len + extra_len
+            out.append(deep_inspect.binary_strings(data[pos + 30 + name_len:start]))
             if flags & 0x1:
                 self.encrypted = True
                 break
@@ -1164,9 +1177,12 @@ class _PartialReader:
                 out.append(name)
                 out.append(self.read(filetype.sniff(member), member, depth + 1))
             if end is None or self.exhausted:
+                pos = None
                 break
             pos = end
-        return "\n".join(out)
+        if pos is not None:
+            out.append(deep_inspect.binary_strings(data[pos:]))
+        return "\n".join(t for t in out if t)
 
     def _tar(self, data: bytes, depth: int) -> str:
         out, pos = [], 0

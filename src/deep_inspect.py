@@ -284,7 +284,8 @@ def _extract_zip(data: bytes, budget: Budget, depth: int):
         raise ExtractionError(
             413, "too_many_archive_members", "Archive has too many members to inspect"
         )
-    texts = [(binary_strings(zip_outside(data, members)), False)]
+    outside = binary_strings(zip_outside(data, members))
+    texts = [(outside, False)] if outside.strip() else []
     for info in members:
         if info.flag_bits & 0x1:
             if "encrypted_content" in TOLERATED_CODES:
@@ -814,6 +815,8 @@ class FileInspector:
             raise ExtractionError(415, "corrupted_file", "The archive is damaged")
         self._count(len(infos))
         outside = binary_strings(zip_outside(data, archive.infolist()))
+        if len(outside) > MAX_STRINGS_CHARS:
+            report.unscannable.append(("oversized", f"{label}:outside", "expanded_too_large"))
         if outside.strip():
             report.texts.append((f"{label}:outside", outside))
         if not ooxml:
