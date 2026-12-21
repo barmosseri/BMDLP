@@ -296,7 +296,8 @@ because that sends the full, unredacted request to a third party.
 `dual.custom_rules` adds your organisation's own regex rules. Rules run on the `regex` engine with a 0.25 s time limit
 per scan. Going over counts as an engine failure, so `on_engine_failure` applies. Rules that backtrack
 catastrophically (e.g. `(a+)+$`) are rejected when you save them. Responses get a deterministic check too
-(`response_policy: mask|block|off`).
+(`response_policy: mask|block|off`). By default (`response_scope: genai`) that check covers GenAI apps and file
+downloads only, since ordinary web pages carry public API keys, signed URLs and long ids; `all` checks every response.
 
 ### Dashboard
 
