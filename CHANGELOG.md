@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Changed
-- **The platform is renamed from AIDLP (and IAI ITC DLP) to BMDLP.**
+- **The platform is renamed from AIDLP to BMDLP.**
   - Package and CLI: `bmdlp`.
   - Environment variables: `BMDLP_*`, which replace `AIDLP_*` and `DIDLP_*`.
   - Headers: `X-BMDLP-Redacted-Header`, `X-BMDLP-Signature` and `X-BMDLP-Timestamp`, plus the `X-BMDLP` mail header.
@@ -16,7 +16,10 @@ All notable changes to this project will be documented in this file.
     - Variables still set under the old `AIDLP_*` / `DIDLP_*` names apply when the `BMDLP_*` name is unset, and `bmdlp start` warns about them.
     - `setup-network.bat` moves its own machine-wide variables over.
     - Context-API senders may keep signing with `X-AIDLP-Signature` / `X-AIDLP-Timestamp`.
-  - SIEM searches, dashboards or index templates that match on `iai_itc_dlp` or `iai-itc-dlp` need updating.
+  - SIEM searches, dashboards or index templates that match on the old source or index names need updating.
+  - The default Splunk sourcetype is now `bmdlp`, and the Microsoft Sentinel custom table and stream are now
+    `BMDLP_CL` and `Custom-BMDLP_CL`. Saved Sentinel destinations keep the stream they were set up with. A saved
+    Splunk destination with a blank sourcetype switches to `bmdlp`, so update searches that match the old one.
 
 ### Added
 - **Security intelligence** (`dual.intelligence`, dashboard **Intelligence**, **Micro-actions** and **Predictive**). See

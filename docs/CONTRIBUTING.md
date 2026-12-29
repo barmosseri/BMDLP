@@ -16,14 +16,14 @@ Every kind of contribution is welcome. The [Table of Contents](#table-of-content
 
 > We assume you've read the [Documentation](index.md) before asking.
 
-Search the existing [Issues](https://github.com/fabriziosalmi/aidlp/issues) first, since one may already help. If you find a matching issue and still need clarification, ask your question there. A quick internet search first is worth it too.
+Search the existing [Issues](https://github.com/barmosseri/aidlp-main/issues) first, since one may already help. If you find a matching issue and still need clarification, ask your question there. A quick internet search first is worth it too.
 
 ## I Want To Contribute
 
 ### Reporting Bugs
 
-- **Make sure the bug hasn't been reported already** by searching [Issues](https://github.com/fabriziosalmi/aidlp/issues) on GitHub.
-- If no open issue covers the problem, [open a new one](https://github.com/fabriziosalmi/aidlp/issues/new). Give it a **title and clear description**, as much relevant information as you can, and a **code sample** or an **executable test case** showing the expected behavior that isn't happening.
+- **Make sure the bug hasn't been reported already** by searching [Issues](https://github.com/barmosseri/aidlp-main/issues) on GitHub.
+- If no open issue covers the problem, [open a new one](https://github.com/barmosseri/aidlp-main/issues/new). Give it a **title and clear description**, as much relevant information as you can, and a **code sample** or an **executable test case** showing the expected behavior that isn't happening.
 
 ### Suggesting Enhancements
 

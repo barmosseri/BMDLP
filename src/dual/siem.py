@@ -158,23 +158,23 @@ _CA = Field("ca_file", "CA certificate file on this server (PEM, optional)", pla
 PLATFORMS: dict[str, Platform] = {p.key: p for p in (
     Platform(
         "splunk", "Splunk", "HTTP Event Collector", ("http",), ("json",),
-        {"transport": "http", "format": "json", "sourcetype": "iai:itc:dlp"},
+        {"transport": "http", "format": "json", "sourcetype": "bmdlp"},
         (Field("url", "HEC URL", placeholder="https://splunk.company.local:8088", required=True,
                help="The base URL is enough; /services/collector/event is added for you."),
          Field("token", "HEC token", "secret", required=True),
          Field("index", "Index (optional)", placeholder="dlp", help="Leave blank to use the token's default index."),
-         Field("sourcetype", "Sourcetype", placeholder="iai:itc:dlp"),
+         Field("sourcetype", "Sourcetype", placeholder="bmdlp"),
          _VERIFY, _CA),
         batch_max=100,
     ),
     Platform(
         "sentinel", "Microsoft Sentinel", "Azure Monitor Logs Ingestion API", ("http",), ("json",),
-        {"transport": "http", "format": "json", "stream": "Custom-IAIITCDLP_CL"},
+        {"transport": "http", "format": "json", "stream": "Custom-BMDLP_CL"},
         (Field("url", "Data collection endpoint (logs ingestion URL)", required=True,
                placeholder="https://dlp-dce-abcd.westeurope-1.ingest.monitor.azure.com"),
          Field("dcr_id", "Data collection rule immutable ID", placeholder="dcr-0123456789abcdef0123456789abcdef",
                required=True),
-         Field("stream", "Stream name", placeholder="Custom-IAIITCDLP_CL", required=True),
+         Field("stream", "Stream name", placeholder="Custom-BMDLP_CL", required=True),
          Field("tenant_id", "Directory (tenant) ID", required=True),
          Field("client_id", "Application (client) ID", required=True),
          Field("client_secret", "Client secret", "secret", required=True)),
@@ -458,7 +458,7 @@ def sentinel_row(rec: dict) -> dict:
 
 def sentinel_table_schema() -> str:
     cols = [{"name": n, "type": t} for n, t in SENTINEL_COLUMNS]
-    return json.dumps({"properties": {"schema": {"name": "IAIITCDLP_CL", "columns": cols}}}, indent=2)
+    return json.dumps({"properties": {"schema": {"name": "BMDLP_CL", "columns": cols}}}, indent=2)
 
 
 def gelf(rec: dict) -> dict:
@@ -566,7 +566,7 @@ class Connector:
         if key == "splunk":
             if "/services/collector" not in url:
                 url += "/services/collector/event"
-            meta = {"host": HOSTNAME, "source": SOURCE_NAME, "sourcetype": d.get("sourcetype") or "iai:itc:dlp"}
+            meta = {"host": HOSTNAME, "source": SOURCE_NAME, "sourcetype": d.get("sourcetype") or "bmdlp"}
             if d.get("index"):
                 meta["index"] = d["index"]
             body = "\n".join(json.dumps({"time": round(r["ts"], 3), **meta, "event": json_doc(r)}) for r in recs)

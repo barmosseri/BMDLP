@@ -2,7 +2,7 @@
 name = "bmdlp"
 version = "4.0.3"
 description = "BMDLP Data Loss Prevention Proxy"
-authors = ["Fabrizio Salmi <fabrizio.salmi@gmail.com>"]
+authors = ["Bar Mosseri <76659584+barmosseri@users.noreply.github.com>"]
 readme = "README.md"
 packages = [{include = "src"}]
 

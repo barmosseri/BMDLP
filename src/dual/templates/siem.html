@@ -94,14 +94,14 @@ that were detected.</p>
 <li>In Splunk go to Settings &rarr; Data inputs &rarr; <b>HTTP Event Collector</b> &rarr; New Token. Allow the index you want (say <code>dlp</code>).</li>
 <li>Under Global Settings make sure All Tokens is enabled, and note the port (8088 by default) and whether SSL is on.</li>
 <li>Paste the base URL and the token above. On Splunk Cloud the URL looks like <code>https://http-inputs-&lt;stack&gt;.splunkcloud.com</code>.</li>
-<li>Save, press <b>Send test</b>, then search <code>sourcetype="iai:itc:dlp" event_id=TEST</code>. Each event is JSON, so fields like <code>action</code>, <code>usrName</code>, <code>entityTypes</code> and <code>reasons</code> are extracted on their own.</li>
+<li>Save, press <b>Send test</b>, then search <code>sourcetype="bmdlp" event_id=TEST</code>. Each event is JSON, so fields like <code>action</code>, <code>usrName</code>, <code>entityTypes</code> and <code>reasons</code> are extracted on their own.</li>
 {% elif platform.key == "sentinel" %}
 <li>In Entra ID, register an app (App registrations &rarr; New registration) and give it a client secret. Note the tenant ID and client ID.</li>
 <li>In Azure Monitor create a <b>data collection endpoint</b> in your workspace's region and copy its Logs ingestion URL.</li>
-<li>In the Log Analytics workspace behind Sentinel go to Tables &rarr; Create &rarr; <b>New custom log (DCR-based)</b>. Call it <code>IAIITCDLP</code>, create a new data collection rule, and use the JSON above as the sample. The schema is at the bottom of this page if you'd rather deploy it with ARM or the CLI.</li>
-<li>Open the new DCR, switch to JSON view and copy its <code>immutableId</code>. The stream name is <code>Custom-IAIITCDLP_CL</code>.</li>
+<li>In the Log Analytics workspace behind Sentinel go to Tables &rarr; Create &rarr; <b>New custom log (DCR-based)</b>. Call it <code>BMDLP</code>, create a new data collection rule, and use the JSON above as the sample. The schema is at the bottom of this page if you'd rather deploy it with ARM or the CLI.</li>
+<li>Open the new DCR, switch to JSON view and copy its <code>immutableId</code>. The stream name is <code>Custom-BMDLP_CL</code>.</li>
 <li>On the DCR, open Access control (IAM) and give the app the <b>Monitoring Metrics Publisher</b> role.</li>
-<li>Role assignments take a few minutes. Then press <b>Send test</b> and run <code>IAIITCDLP_CL | where EventId == "TEST"</code>.</li>
+<li>Role assignments take a few minutes. Then press <b>Send test</b> and run <code>BMDLP_CL | where EventId == "TEST"</code>.</li>
 <li>Prefer CEF? Add an <b>ArcSight</b> or <b>Other SIEM</b> destination instead and point it at a Linux forwarder running the Azure Monitor Agent with the "Common Event Format (CEF) via AMA" connector. Events land in <code>CommonSecurityLog</code>.</li>
 {% elif platform.key == "elastic" %}
 <li>In Kibana go to Stack Management &rarr; <b>API keys</b> &rarr; Create. Give it <code>create_doc</code> and <code>auto_configure</code> on <code>logs-bmdlp-*</code> and paste the encoded key above.</li>
@@ -173,7 +173,7 @@ custom properties (<code>action</code>, <code>entityTypes</code>, <code>reasons<
 {% endif %}
 </ol>
 {% if platform.key == "sentinel" %}
-<details><summary>Custom table schema (<code>IAIITCDLP_CL</code>)</summary><pre>{{ sentinel_schema }}</pre></details>
+<details><summary>Custom table schema (<code>BMDLP_CL</code>)</summary><pre>{{ sentinel_schema }}</pre></details>
 {% endif %}
 
 {% else %}

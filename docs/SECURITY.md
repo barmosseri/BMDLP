@@ -10,4 +10,4 @@
 ## Reporting a Vulnerability
 
 Report security vulnerabilities through GitHub:
-[https://github.com/fabriziosalmi/aidlp/security](https://github.com/fabriziosalmi/aidlp/security)
+[https://github.com/barmosseri/aidlp-main/security](https://github.com/barmosseri/aidlp-main/security)

@@ -11,8 +11,8 @@
 
 1.  **Clone the repository**:
     ```bash
-    git clone https://github.com/fabriziosalmi/aidlp.git
-    cd bmdlp
+    git clone https://github.com/barmosseri/aidlp-main.git
+    cd aidlp-main
     ```
 
 2.  **Create a virtual environment**:

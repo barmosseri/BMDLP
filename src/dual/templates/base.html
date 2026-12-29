@@ -268,12 +268,12 @@ details.more>summary:hover{background:var(--hl)}
 <div class="foot">Mode <b>{{ mode }}</b>
 {% if monitor %}<span class="mon">MONITOR ONLY</span>{% endif %}
 <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>Log out</button></form>
-<p class="copy">&copy; <a href="mailto:bmosseri@iai.co.il">Bar Mosseri</a></p>
+<p class="copy">&copy; <a href="https://github.com/barmosseri">Bar Mosseri</a></p>
 </div>
 </aside>
 <main{% block live %}{% endblock %}>{% if monitor %}<div class="warn"><b>Monitor-only mode is on.</b> Traffic still gets inspected, logged and alerted on, but nothing is masked or blocked. To enforce, turn it off in <a href="/settings">Settings</a>.</div>{% endif %}{% block body %}{% endblock %}</main>
 </div>
 {% else %}
-<main class="solo">{% block solo %}{{ self.body() }}{% endblock %}<p class="copy">&copy; <a href="mailto:bmosseri@iai.co.il">Bar Mosseri</a></p></main>
+<main class="solo">{% block solo %}{{ self.body() }}{% endblock %}<p class="copy">&copy; <a href="https://github.com/barmosseri">Bar Mosseri</a></p></main>
 {% endif %}
 </body></html>

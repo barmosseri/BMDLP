@@ -146,13 +146,13 @@ def test_platform_payloads():
     url, h, body = _req("splunk", url="https://splunk:8088/", token="t0k", index="dlp")
     assert url == "https://splunk:8088/services/collector/event" and h["Authorization"] == "Splunk t0k"
     ev = [json.loads(x) for x in body.decode().splitlines()]
-    assert len(ev) == 2 and ev[0]["index"] == "dlp" and ev[0]["sourcetype"] == "iai:itc:dlp"
+    assert len(ev) == 2 and ev[0]["index"] == "dlp" and ev[0]["sourcetype"] == "bmdlp"
     assert ev[0]["event"]["event_id"] == "DLP_BLOCK" and ev[0]["time"] == 1765000000.5
 
     url, h, body = _req("sentinel", url="https://dce.ingest.monitor.azure.com", dcr_id="dcr-1",
-                        stream="Custom-IAIITCDLP_CL")
+                        stream="Custom-BMDLP_CL")
     assert url == ("https://dce.ingest.monitor.azure.com/dataCollectionRules/dcr-1/streams/"
-                   "Custom-IAIITCDLP_CL?api-version=2023-01-01")
+                   "Custom-BMDLP_CL?api-version=2023-01-01")
     rows = json.loads(body)
     assert h["Authorization"] == "Bearer entra-token" and rows[0]["EventId"] == "DLP_BLOCK"
     assert rows[0]["SourceIp"] == "10.0.0.5" and rows[0]["UserName"] == "dana" and rows[0]["Severity"] == 8
@@ -203,7 +203,7 @@ def test_http_delivery_batches_and_reports_errors():
 
     rec = siem.audit_record("login", "admin")
     d = siem.normalize({"platform": "sentinel", "id": "s", "url": "https://dce", "dcr_id": "dcr-1",
-                        "stream": "Custom-IAIITCDLP_CL", "tenant_id": "t1", "client_id": "c", "client_secret": "s"})
+                        "stream": "Custom-BMDLP_CL", "tenant_id": "t1", "client_id": "c", "client_secret": "s"})
     conn = siem.Connector(d)
     conn._http = httpx.Client(transport=httpx.MockTransport(handler))
     conn.send([rec] * 250)  # two batches, one sign-in
@@ -267,7 +267,7 @@ def test_dashboard_siem_page_saves_and_audits_logins(engine, tmp_path, monkeypat
         page = client.get("/siem")
         assert page.status_code == 200 and all(p.label in page.text for p in siem.PLATFORMS.values())
         assert "Universal LEEF" in client.get("/siem?new=qradar").text
-        assert "IAIITCDLP_CL" in client.get("/siem?new=sentinel").text
+        assert "BMDLP_CL" in client.get("/siem?new=sentinel").text
         csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
         r = client.post("/siem/destination", data={
             "csrf": csrf, "platform": "generic", "name": "SOC", "enabled": "on", "transport": "tcp",

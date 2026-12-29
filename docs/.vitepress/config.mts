@@ -4,10 +4,10 @@ import { withMermaid } from 'vitepress-plugin-mermaid'
 export default withMermaid(defineConfig({
     title: "BMDLP",
     description: "Secure LLM Gateway with Data Loss Prevention",
-    base: '/aidlp/',
+    base: '/aidlp-main/',
     // The hostname carries the base path on purpose: VitePress joins it with each
     // page's route, so without it every URL in the sitemap would point at a 404.
-    sitemap: { hostname: 'https://fabriziosalmi.github.io/aidlp/' },
+    sitemap: { hostname: 'https://barmosseri.github.io/aidlp-main/' },
     head: [
     // Everything this site loads is first-party. 'unsafe-inline' is required
     // because VitePress emits an inline appearance script and inline styles.
@@ -28,15 +28,15 @@ export default withMermaid(defineConfig({
           ] as [string, Record<string, string>],
         ]
       : []),
-        ['meta', { property: 'og:image', content: '/aidlp/banner.png' }],
+        ['meta', { property: 'og:image', content: '/aidlp-main/banner.png' }],
         ['meta', { property: 'og:title', content: 'BMDLP' }],
         ['meta', { property: 'og:description', content: 'Secure Gateway for LLMs with Real-time PII Redaction' }],
-        ['link', { rel: 'icon', href: '/aidlp/favicon.ico' }]
+        ['link', { rel: 'icon', href: '/aidlp-main/favicon.ico' }]
     ],
     themeConfig: {
     footer: {
       message:
-        '<a href="https://fabriziosalmi.github.io/privacy">Privacy &amp; legal</a>',
+        'Released under the MIT License. Created by Bar Mosseri.',
     },
         search: {
             provider: 'local'
@@ -88,7 +88,7 @@ export default withMermaid(defineConfig({
         ],
 
         socialLinks: [
-            { icon: 'github', link: 'https://github.com/fabriziosalmi/aidlp' }
+            { icon: 'github', link: 'https://github.com/barmosseri/aidlp-main' }
         ]
     }
 }))
