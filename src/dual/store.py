@@ -2,8 +2,8 @@
 
 * `SettingsStore`  - runtime settings changed from the dashboard (mode,
   Gemma endpoint/model/API key, users), in one Fernet-encrypted file
-  written atomically. The key comes from DIDLP_SETTINGS_KEY, the file named
-  by DIDLP_SETTINGS_KEY_FILE, or a key file created next to the settings on
+  written atomically. The key comes from BMDLP_SETTINGS_KEY, the file named
+  by BMDLP_SETTINGS_KEY_FILE, or a key file created next to the settings on
   first use (owner-only access).
 * `EventLog`       - bounded ring of decision events, journaled to an
   encrypted file so it survives restarts. Events hold metadata only
@@ -47,13 +47,13 @@ class SettingsStore:
         self.version = 0
 
     def _load_key(self, key: str | None) -> bytes:
-        key = key or os.environ.get("DIDLP_SETTINGS_KEY")
+        key = key or os.environ.get("BMDLP_SETTINGS_KEY")
         if key:
             return key.encode()
         # A key file beside the data protects only against copying the
-        # encrypted files alone; DIDLP_SETTINGS_KEY_FILE puts it elsewhere
+        # encrypted files alone; BMDLP_SETTINGS_KEY_FILE puts it elsewhere
         # (another volume, a secrets mount) so a copy of data/ is not enough.
-        key_file = Path(os.environ.get("DIDLP_SETTINGS_KEY_FILE") or self.dir / "settings.key")
+        key_file = Path(os.environ.get("BMDLP_SETTINGS_KEY_FILE") or self.dir / "settings.key")
         if key_file.exists():
             # Keys made before the ACL fix still carry the folder's inherited ACL.
             _restrict_windows_acl(key_file)
@@ -72,11 +72,11 @@ class SettingsStore:
             return {}
         try:
             return json.loads(self._fernet.decrypt(self.path.read_bytes()))
-        except InvalidToken:
+        except InvalidToken as exc:
             raise RuntimeError(
                 f"{self.path} cannot be decrypted with the configured key "
-                "(DIDLP_SETTINGS_KEY / settings.key)"
-            )
+                "(BMDLP_SETTINGS_KEY / settings.key)"
+            ) from exc
 
     def _write(self) -> None:
         _atomic_write(self.path, self._fernet.encrypt(json.dumps(self._data).encode()))
@@ -446,6 +446,11 @@ class Stats:
             return None
         ordered = sorted(values)
         return round(ordered[min(len(ordered) - 1, int(p / 100 * len(ordered)))], 1)
+
+    def entity_counts(self) -> dict:
+        """Every entity type seen (snapshot() keeps only the top 20)."""
+        with self._lock:
+            return dict(self.entity_types)
 
     def snapshot(self) -> dict:
         with self._lock:

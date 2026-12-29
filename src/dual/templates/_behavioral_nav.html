@@ -1,0 +1,31 @@
+{# Shared header for the Behavioral AI pages: tabs with counts and a "needs attention" strip.
+   Needs: att (hub.attention()), tab ("overview" | "incidents" | "intelligence" | "actions" | "predictive" | "governance"). #}
+{% set gov = att.tuning + att.discovery + att.models %}
+<nav class="tabs" aria-label="Behavioral AI">
+<a href="/behavioral"{% if tab == "overview" %} class="on" aria-current="page"{% endif %}>Overview</a>
+<a href="/behavioral/incidents"{% if tab == "incidents" %} class="on" aria-current="page"{% endif %}>Incidents{% if att.incidents %} <i class="badge{% if att.high_risk %} hot{% endif %}">{{ att.incidents }}</i>{% endif %}</a>
+<a href="/behavioral/intelligence"{% if tab == "intelligence" %} class="on" aria-current="page"{% endif %}>Intelligence{% if att.relationships %} <i class="badge">{{ att.relationships }}</i>{% endif %}</a>
+<a href="/behavioral/actions"{% if tab == "actions" %} class="on" aria-current="page"{% endif %}>Micro-actions{% if att.approvals or att.sessions %} <i class="badge{% if att.approvals %} hot{% endif %}">{{ (att.approvals or 0) + (att.sessions or 0) }}</i>{% endif %}</a>
+<a href="/behavioral/predictive"{% if tab == "predictive" %} class="on" aria-current="page"{% endif %}>Predictive{% if att.forecasts %} <i class="badge">{{ att.forecasts }}</i>{% endif %}</a>
+<a href="/behavioral/governance"{% if tab == "governance" %} class="on" aria-current="page"{% endif %}>Governance{% if gov %} <i class="badge">{{ gov }}</i>{% endif %}</a>
+</nav>
+{% if msg %}<div class="msg" role="status">{{ msg }}</div>{% endif %}
+{% if show_todo %}
+{% set todo = [] %}
+{% if att.high_risk %}{% set _ = todo.append(("/behavioral/incidents", att.high_risk, "high-risk incident" ~ ("" if att.high_risk == 1 else "s") ~ " to investigate", true)) %}{% endif %}
+{% if att.incidents - att.high_risk > 0 %}{% set _ = todo.append(("/behavioral/incidents", att.incidents - att.high_risk, ("other " if att.high_risk else "") ~ "user" ~ ("" if att.incidents - att.high_risk == 1 else "s") ~ " with risky activity", false)) %}{% endif %}
+{% if att.tuning %}{% set _ = todo.append(("/behavioral/governance#tuning", att.tuning, "tuning recommendation" ~ ("" if att.tuning == 1 else "s") ~ " awaiting approval", false)) %}{% endif %}
+{% if att.discovery %}{% set _ = todo.append(("/behavioral/governance#discovery", att.discovery, "discovered data categor" ~ ("y" if att.discovery == 1 else "ies") ~ " to validate", false)) %}{% endif %}
+{% if att.models %}{% set _ = todo.append(("/behavioral/governance#models", att.models, "candidate risk model" ~ ("" if att.models == 1 else "s") ~ " to review", false)) %}{% endif %}
+{% if att.approvals %}{% set _ = todo.append(("/behavioral/actions#pending", att.approvals, "protective action" ~ ("" if att.approvals == 1 else "s") ~ " waiting for analyst approval", true)) %}{% endif %}
+{% if att.sessions %}{% set _ = todo.append(("/behavioral/actions#sessions", att.sessions, "restricted or isolated session" ~ ("" if att.sessions == 1 else "s") ~ " in effect", false)) %}{% endif %}
+{% if att.relationships %}{% set _ = todo.append(("/behavioral/intelligence#candidates", att.relationships, "frequently used external organisation" ~ ("" if att.relationships == 1 else "s") ~ " to verify", false)) %}{% endif %}
+{% if att.forecasts %}{% set _ = todo.append(("/behavioral/predictive#forecasts", att.forecasts, "emerging exposure trend" ~ ("" if att.forecasts == 1 else "s") ~ " (forecast)", false)) %}{% endif %}
+{% if att.justifications %}{% set _ = todo.append(("/behavioral#justifications", att.justifications, "justification" ~ ("" if att.justifications == 1 else "s") ~ " flagged for review", false)) %}{% endif %}
+{% if att.adjustments %}{% set _ = todo.append(("/behavioral#context", att.adjustments, "active context risk adjustment" ~ ("" if att.adjustments == 1 else "s"), false)) %}{% endif %}
+<section class="todo" aria-label="Needs your attention">
+<h4>Needs your attention</h4>
+{% if todo %}<ul>{% for href, n, text, hot in todo %}<li><a href="{{ href }}"{% if hot %} class="hot"{% endif %}><b>{{ n }}</b> {{ text }}</a></li>{% endfor %}</ul>
+{% else %}<p class="ok-line">All clear. Nothing is waiting for a decision.</p>{% endif %}
+</section>
+{% endif %}

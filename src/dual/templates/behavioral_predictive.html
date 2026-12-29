@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Predictive risk | BMDLP{% endblock %}
+{% macro pct(x) %}{% if x is none %}n/a{% else %}{{ (x * 100) | round(0) | int }}%{% endif %}{% endmacro %}
+{% macro field(p, k, label, hint="") %}<label>{{ label }}<input name="{{ p }}_{{ k }}" value="{{ form.get(p ~ '_' ~ k, '') }}"{% if hint %} placeholder="{{ hint }}"{% endif %}></label>{% endmacro %}
+{% block body %}
+<div class="head"><h2>Predictive risk and policy simulation</h2><span class="muted">Your role: <b>{{ role }}</b></span></div>
+{% set tab = "predictive" %}{% set show_todo = false %}{% include "_behavioral_nav.html" %}
+<p class="lede">Forecasts are statistical trends in past activity, not incidents. Simulations replay recorded decisions; they show what a rule would have done, not what it will do.</p>
+
+<div class="kpis">
+<a class="kpi{% if att.forecasts %} hot{% endif %}" href="#forecasts"><b>{{ forecasts | length }}</b><span>Emerging trends</span><small>{{ att.forecasts or 0 }} with medium or high confidence</small></a>
+<a class="kpi" href="#simulate"><b>{{ stats.corpus }}</b><span>Decisions to replay</span><small>{{ stats.labels }} with SOC outcomes</small></a>
+<a class="kpi" href="#shadow"><b>{{ stats.shadow }}</b><span>Shadow policies</span><small>monitor-only, live traffic</small></a>
+</div>
+
+<h3 id="forecasts">Emerging exposure trends</h3>
+<details class="help"><summary>How forecasts are made</summary>
+<p>Weekly counts per department and service (apps, unmanaged translation or file-conversion services, GenAI, data classes sent externally) are fitted with a linear trend. A trend is shown when it has at least {{ cfg.predictive.min_weeks }} weeks of history and projects at least {{ (cfg.predictive.min_growth * 100) | int }}% growth over {{ cfg.predictive.horizon_weeks }} week(s). Confidence combines the fit, the length of the history and the volume. No individual is named.</p></details>
+{% if forecasts %}
+{% for f in forecasts %}
+<div class="card{% if f.confidence_level == 'high' %} hot{% endif %}">
+<h4><span class="tag">{{ f.label }}</span> <span class="tag{% if f.confidence_level == 'high' %} bad{% endif %}">{{ f.confidence_level }} confidence ({{ pct(f.confidence) }})</span></h4>
+<p><b>{{ f.title }}</b></p>
+<p>From {{ f.baseline_per_week }} to {{ f.recent_per_week }} per week recently; projected {{ f.projected_per_week }} per week in {{ f.horizon_weeks }} week(s) (+{{ pct(f.growth) }}). {{ f.users_last_4_weeks }} user(s) in the last 4 weeks.</p>
+{% if f.related_sensitive %}<p><b>Related sensitive data:</b> {% for r in f.related_sensitive %}{{ r.data_class }} ({{ r.last_4_weeks }} in the last 4 weeks, {{ r.previous_4_weeks }} before){% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+<p><b>Potential impact:</b> {{ f.business_impact }}</p>
+<p><b>Recommended:</b></p><ul>{% for r in f.recommendations %}<li>{{ r }}</li>{% endfor %}</ul>
+<details class="help"><summary>Evidence and caveats</summary>
+<p>Weekly history: {% for w, n in f.history %}{{ w }}: {{ n }}{% if not loop.last %}, {% endif %}{% endfor %}. Trend {{ f.trend_per_week }} per week, fit R&sup2; {{ f.r2 }}.</p>
+<ul>{% for c in f.caveats %}<li>{{ c }}</li>{% endfor %}</ul></details>
+</div>
+{% endfor %}
+{% else %}<p class="empty">No growing exposure pattern. Forecasts need a few weeks of history.</p>{% endif %}
+
+<h3 id="simulate">Simulate a policy before deploying it</h3>
+<details class="help"><summary>How to use</summary>
+<p>Describe up to three alternative rules. Every filled-in condition must match. Lists are comma separated, for example <span class="mono">finance, legal</span>. Data classes use detector names (PII, PCI, CREDENTIALS, SOURCE_CODE, CONTRACT). Activities: upload, download, prompt, form, share. Tenant kinds: corporate, personal, unknown. Indicators: sensitivity, destination, user, deviation, context. With more than one rule, the results are compared side by side.</p></details>
+{% if role in ("admin", "soc_analyst") %}
+<form method="post" action="/behavioral/simulate">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<div class="cols">
+{% for p in ("a", "b", "c") %}
+<fieldset><legend>Rule {{ p | upper }}{% if p != "a" %} (optional){% endif %}</legend>
+{{ field(p, "name", "Name", "e.g. Block contracts to translators") }}
+<label>Action<select name="{{ p }}_action">{% for a in ("block", "review", "mask", "warn", "alert") %}<option{% if form.get(p ~ '_action') == a %} selected{% endif %}>{{ a }}</option>{% endfor %}</select></label>
+{{ field(p, "classes", "Data classes", "CONTRACT, PII") }}
+{{ field(p, "app_categories", "App categories", "genai, file_sharing") }}
+{{ field(p, "service_kinds", "Service kinds", "translation, file_conversion") }}
+{{ field(p, "apps", "Apps", "ChatGPT") }}
+{{ field(p, "destinations", "Destinations", "*.deepl.com") }}
+{{ field(p, "departments", "Only departments", "legal") }}
+{{ field(p, "exclude_departments", "Except departments", "finance") }}
+{{ field(p, "activities", "Activities", "upload, prompt") }}
+{{ field(p, "tenant_kinds", "Tenant kinds", "personal") }}
+{{ field(p, "indicators", "Behavioural indicators", "deviation") }}
+{{ field(p, "min_score", "Minimum risk score", "0-100") }}
+{{ field(p, "min_bytes", "Minimum bytes out") }}
+<label>Minimum severity<select name="{{ p }}_min_severity"><option value="">any</option>{% for sv in ("LOW", "MEDIUM", "HIGH", "CRITICAL") %}<option{% if form.get(p ~ '_min_severity') == sv %} selected{% endif %}>{{ sv }}</option>{% endfor %}</select></label>
+<label class="inline"><input type="checkbox" name="{{ p }}_external_only" value="1"{% if form.get(p ~ '_external_only') %} checked{% endif %}> External destinations only</label>
+</fieldset>
+{% endfor %}
+</div>
+<button>Simulate on history</button>
+</form>
+{% else %}<p class="empty">Simulation requires the SOC analyst role.</p>{% endif %}
+
+{% if result %}
+<h3 id="results">Simulation results</h3>
+{% if result.best %}<p><b>Best balance on history:</b> {{ result.best }}</p>{% endif %}
+{% if result.recommendations %}<ul>{% for r in result.recommendations %}<li>{{ r }}</li>{% endfor %}</ul>{% endif %}
+<div class="two">
+{% for r in result.runs %}
+<div class="card{% if r.spec.name == result.best %} hot{% endif %}">
+<h4>{{ r.spec.name }}{% if r.spec.action %} &middot; {{ r.spec.action }}{% endif %}</h4>
+{% if r.error %}<p class="bad">{{ r.error }}</p>{% else %}
+<p class="muted">{{ r.retrospective_label }}</p>
+<table class="kv">
+<tr><th>Matched</th><td>{{ r.matched }} ({{ r.already_at_or_above }} already handled at least as strictly)</td></tr>
+<tr><th>Would change</th><td><b>{{ r.would_change }}</b> decision(s), {{ r.affected_users }} user(s)</td></tr>
+<tr><th>Known incidents prevented</th><td><b>{{ r.true_positives_prevented }}</b> of {{ r.true_positives_total }} confirmed{% if r.coverage is not none %} ({{ pct(r.coverage) }} coverage){% endif %}</td></tr>
+<tr><th>Legitimate work disrupted</th><td>{{ r.labelled_legitimate_disrupted }} labelled; about {{ r.estimated_legitimate_disrupted }} estimated incl. {{ r.unlabelled_affected }} unlabelled</td></tr>
+<tr><th>False-positive rate</th><td>{{ pct(r.false_positive_rate.estimate) }} (95% interval {{ pct(r.false_positive_rate.low) }} to {{ pct(r.false_positive_rate.high) }}, {{ r.false_positive_rate.labelled }} labelled)</td></tr>
+<tr><th>{{ r.projection.label }}</th><td>{{ r.projection.would_change_per_week }} changes and {{ r.projection.legitimate_disrupted_per_week }} disruptions per week</td></tr>
+</table>
+{% if r.affected_users_by_department %}<p><b>Users affected by department:</b> {% for d, n in r.affected_users_by_department %}{{ d }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+<details class="help"><summary>Breakdown</summary>
+{% for dim, rows in r.breakdown.items() %}{% if rows %}<p><b>{{ dim | replace("_", " ") | capitalize }}:</b> {% for k, n in rows %}{{ k }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}{% endfor %}
+{% if r.condition_sensitivity %}<p><b>Conditions that keep it narrow:</b> {% for c in r.condition_sensitivity %}{{ c.condition | replace("_", " ") }} (+{{ c.extra_matches_if_removed }} if removed){% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+</details>
+<details class="help"><summary>Limitations</summary><ul>{% for l in r.limitations %}<li>{{ l }}</li>{% endfor %}</ul></details>
+{% if role == "admin" %}<form method="post" action="/behavioral/shadow/add"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="spec" value="{{ r.spec | tojson | forceescape }}"><button class="quiet">Run in shadow mode on live traffic</button></form>{% endif %}
+{% endif %}
+</div>
+{% endfor %}
+</div>
+{% endif %}
+
+<h3 id="shadow">Shadow policies</h3>
+<p class="muted">A shadow policy is evaluated on every new decision but never enforced: the safe step between simulation and production. Promote a rule through the policy editor once its shadow results look right.</p>
+{% if shadow %}
+<table><tr><th>Rule</th><th>Action</th><th>Status</th><th class="num">Evaluated</th><th class="num">Matched</th><th class="num">Would change</th><th>By department</th><th>Started</th>{% if role == "admin" %}<th></th>{% endif %}</tr>
+{% for s in shadow %}<tr><td>{{ s.spec.name }}</td><td>{{ s.spec.action }}</td><td><span class="tag{% if s.status == 'shadow' %} ok{% endif %}">{{ s.status }}</span></td><td class="num">{{ s.stats.evaluated }}</td><td class="num">{{ s.stats.matched }}</td><td class="num">{{ s.stats.would_change }}</td><td><small>{% for d, n in s.stats.by_department.items() %}{{ d }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %}</small></td><td>{{ s.created | when }}<br><small>by {{ s.by }}</small></td>
+{% if role == "admin" %}<td>{% if s.status == "shadow" %}<form method="post" action="/behavioral/shadow/{{ s.id }}/retire"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet">Retire</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No shadow policies. Simulate a rule, then run it in shadow mode.</p>{% endif %}
+{% endblock %}

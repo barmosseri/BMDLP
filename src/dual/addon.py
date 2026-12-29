@@ -1,6 +1,6 @@
-"""mitmproxy addon for IAI ITC DLP.
+"""mitmproxy addon for BMDLP.
 
-Subclasses the hardened aidlp `DLPAddon`, so everything before inspection
+Subclasses the hardened bmdlp `DLPAddon`, so everything before inspection
 is unchanged: proxy authentication, bind policy, SSRF / destination checks
 with DNS pinning, WebSocket/TCP/UDP refusal, streamed-body refusal,
 content-encoding allow-list, size limit, fail-closed error handling.
@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from mitmproxy import http
 
 from src.config import config
-from src.dual import cdr
+from src.dual import cdr, watermark
 from src.dual.activity import classify as classify_activity
 from src.dual.activity import extract_prompt, upload_files
 from src.dual.apps import AppCatalogue
@@ -62,7 +62,7 @@ from src.proxy_core import (
 )
 
 BLOCK_STATUS = {Action.BLOCK: 403, Action.REVIEW: 403}
-IDENTITY_REALM = 'Basic realm="IAI ITC DLP"'
+IDENTITY_REALM = 'Basic realm="BMDLP"'
 
 
 def _wants_html(req: http.Request) -> bool:
@@ -76,6 +76,18 @@ def _wants_html(req: http.Request) -> bool:
     if mode or dest or h.get("X-Requested-With", "").lower() == "xmlhttprequest":
         return False
     return "text/html" in h.get("Accept", "")
+
+
+def _download_name(disposition: str, path: str) -> str:
+    """The file name of a download (Content-Disposition, else the URL path)."""
+    m = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", disposition or "", re.I)
+    if m:
+        from urllib.parse import unquote
+        name = unquote(m.group(1).strip().strip('"'))
+    else:
+        m = re.search(r'filename\s*=\s*"?([^";]+)', disposition or "", re.I)
+        name = m.group(1).strip() if m else path.partition("?")[0].rsplit("/", 1)[-1]
+    return re.sub(r"[\x00-\x1f/\\]", "_", name)[:200]
 
 
 def _deny(flow: http.HTTPFlow, action: Action, event: dict, status: int | None = None,
@@ -200,12 +212,15 @@ class TrafficContext:
     files: list = field(default_factory=list)
     channel: str = "web"
     label: str | None = None
+    tenant: dict | None = None
 
     def extra(self, bytes_out: int, bytes_in: int | None = None) -> dict:
         out = {"channel": self.channel, "activity": self.activity, "app": self.app,
                "app_category": self.category, "bytes_out": bytes_out, "files": self.files}
         if bytes_in is not None:
             out["bytes_in"] = bytes_in
+        if self.tenant:
+            out["tenant"] = self.tenant
         return out
 
 
@@ -233,6 +248,13 @@ def _apply_activity_policy(cfg, ctx: TrafficContext, decision: Decision) -> Deci
     action = activity_action(cfg, ctx.category, ctx.activity)
     name = ctx.activity.upper()
     if action == "allow":
+        # The activity is derived from the client's own request (method, path),
+        # so "allow" may only waive soft outcomes; it never releases content
+        # the policy would mask or block (e.g. a POST to attacker.example/login).
+        if decision.action.rank >= Action.MASK.rank:
+            if f"ACTIVITY_{name}_ALLOW_OVERRIDDEN" not in decision.reason_codes:
+                decision.reason_codes.append(f"ACTIVITY_{name}_ALLOW_OVERRIDDEN")
+            return decision
         return Decision(Action.ALLOW, decision.reason_codes + [f"ACTIVITY_{name}_ALLOWED"], decision.findings, [])
     if action == "alert":
         return _with_reason(decision, Action.ALERT, f"ACTIVITY_{name}_ALERT")
@@ -530,14 +552,14 @@ class DualDLPAddon(DLPAddon):
         from src.dual.pac import PacServer
 
         try:
-            self.pac = PacServer(listen_host or "0.0.0.0", p.pac_port, proxy_port, confdir,
+            self.pac = PacServer(listen_host or "0.0.0.0", p.pac_port, proxy_port, confdir,  # nosec B104
                                  p.public_host, p.pac_bypass, p.pac_fallback_direct, runtime=self.runtime)
             self.pac.start()
         except OSError as e:
             self.pac = None
             logger.warning(f"Client auto-setup server not started on port {p.pac_port}: {e}")
             return
-        host = p.public_host or (_lan_ip() if listen_host in ("", "0.0.0.0", "::") else listen_host)
+        host = p.public_host or (_lan_ip() if listen_host in ("", "0.0.0.0", "::") else listen_host)  # nosec B104
         self.runtime.pac_base = f"http://{host}:{p.pac_port}"
         self.runtime.pac_server = self.pac
 
@@ -580,7 +602,7 @@ class DualDLPAddon(DLPAddon):
             flow.metadata["dual_ctx"] = ctx
             result = await self.runtime.inspect(
                 norm, request_id, req.host, _client(flow),
-                extra={**ctx.extra(len(req.raw_content or b"")), **id_extra},
+                extra={**ctx.extra(len(req.raw_content or b"")), **id_extra},  # nosec B610
                 adjust=traffic_adjuster(self.runtime.cfg, ctx, getattr(self.runtime, "detection", None), norm),
                 identity=identity,
             )
@@ -591,6 +613,8 @@ class DualDLPAddon(DLPAddon):
             return
         try:
             await self._enforce(flow, norm, result, request_id)
+            if flow.response is None:
+                self._tenant_restrictions(flow.request)
         finally:
             # After enforcement, so the alert and the notice report the final action.
             self.runtime.finalize(result)
@@ -627,7 +651,36 @@ class DualDLPAddon(DLPAddon):
                 and req.method in ("POST", "PUT", "PATCH") and extract_prompt(ctype, body)):
             ctx.activity = "prompt"
         ctx.files = _merge_files(files, norm)
+        ctx.tenant = self._tenant(req, path, query)
         return ctx
+
+    def _tenant(self, req: http.Request, path: str, query: str) -> dict | None:
+        """CASB: which cloud tenant / account this request is for (corporate
+        vs personal vs another organisation), from host, path, query and
+        tenant headers."""
+        bcfg = getattr(self.runtime.cfg, "behavioral_ai", None)
+        if bcfg is None or not (bcfg.enabled and bcfg.casb.enabled):
+            return None
+        try:
+            from src.dual import tenants
+            return tenants.detect(req.host, path, req.headers, query, bcfg.casb.tenant_headers)
+        except Exception:
+            logger.exception("tenant detection failed")
+            return None
+
+    def _tenant_restrictions(self, req: http.Request) -> None:
+        """Inject tenant-restriction headers (e.g. Microsoft Restrict-Access-To-Tenants,
+        Google X-GoogApps-Allowed-Domains) so the service itself refuses personal
+        or foreign tenants."""
+        bcfg = getattr(self.runtime.cfg, "behavioral_ai", None)
+        if bcfg is None or not (bcfg.enabled and bcfg.casb.enabled and bcfg.casb.restrictions.enabled):
+            return
+        try:
+            from src.dual.tenants import TenantPolicy
+            for k, v in TenantPolicy(bcfg.casb).restriction_headers(req.host).items():
+                req.headers[k] = v
+        except Exception:
+            logger.exception("tenant restriction headers failed")
 
     def _failure_event(self, direction: str, flow, request_id: str, ctx: TrafficContext, exc: Exception,
                        extra: dict) -> dict:
@@ -656,7 +709,7 @@ class DualDLPAddon(DLPAddon):
     def _request_pipeline_failed(self, flow, request_id: str, ctx: TrafficContext, exc: Exception) -> None:
         try:
             event = self._failure_event("request", flow, request_id, ctx, exc,
-                                        ctx.extra(len(flow.request.raw_content or b"")))
+                                        ctx.extra(len(flow.request.raw_content or b"")))  # nosec B610
         except Exception:
             event = {"enforced": True}
         if self.fail_open or not event.get("enforced", True):
@@ -677,16 +730,16 @@ class DualDLPAddon(DLPAddon):
             flow.metadata["dual_dlp_warn"] = result.event
 
         if action in (Action.BLOCK, Action.REVIEW):
+            rbi = self._rbi_url(flow, result.event)
+            if rbi:
+                flow.metadata["dual_dlp_blocked"] = True
+                flow.response = http.Response.make(302, b"", {"Location": rbi, "Cache-Control": "no-store"})
+                return
             _deny(flow, action, result.event, url=url)
             return
 
-        if self.runtime.cfg.cdr_enabled:
-            try:
-                cleaned = cdr.apply_to_request(flow.request, norm)
-                if cleaned:
-                    result.event["cdr"] = cleaned
-            except Exception as e:
-                logger.warning("CDR failed; forwarding the file as is", extra={"error": type(e).__name__})
+        self._apply_cdr(flow, norm, result.event)
+        await self._watermark_upload(flow, norm, result.event)
 
         if action == Action.MASK:
             try:
@@ -712,6 +765,51 @@ class DualDLPAddon(DLPAddon):
             flow.metadata.pop("dual_dlp_warn", None)
             _deny(flow, Action.BLOCK, result.event, url=url)
             return
+
+    def _apply_cdr(self, flow: http.HTTPFlow, norm, event: dict) -> None:
+        """Content disarm and reconstruction of uploaded files, when enabled."""
+        if not self.runtime.cfg.cdr_enabled:
+            return
+        try:
+            cleaned = cdr.apply_to_request(flow.request, norm)
+            if cleaned:
+                event["cdr"] = cleaned
+        except Exception as e:
+            logger.warning("CDR failed; forwarding the file as is", extra={"error": type(e).__name__})
+
+    def _rbi_url(self, flow: http.HTTPFlow, event: dict) -> str:
+        """Remote browser isolation: an isolated session's navigation to an
+        unapproved destination opens in the isolation service instead."""
+        session = (event.get("behavioral") or {}).get("session") or {}
+        tmpl = self.runtime.cfg.behavioral_ai.microactions.rbi_url
+        if not (session.get("rbi") and tmpl and flow.request.method in ("GET", "HEAD")):
+            return ""
+        from urllib.parse import quote
+        return tmpl.replace("{url}", quote(flow.request.pretty_url, safe=""))
+
+    async def _watermark_upload(self, flow: http.HTTPFlow, norm, event: dict) -> None:
+        """Watermark micro-action on uploads of tracked or sensitive documents."""
+        bcfg = self.runtime.cfg.behavioral_ai
+        mcfg = bcfg.microactions
+        b = event.get("behavioral") or {}
+        if not (bcfg.enabled and mcfg.enabled and mcfg.watermark_uploads and "watermark" in mcfg.auto_allowed
+                and getattr(norm, "files", None) and b.get("phase") != "monitor"):
+            return
+        lin = b.get("lineage") or {}
+        if not lin.get("doc_id") and int((b.get("components") or {}).get("sensitivity") or 0) < mcfg.watermark_min_sensitivity:
+            return
+        try:
+            name = str((norm.files[0] or {}).get("name") or "")
+            classification = str(lin.get("origin") or "confidential")
+            ref = await asyncio.to_thread(self.runtime.behavioral.upload_watermark, event.get("user_key") or "",
+                                          name, event.get("id") or "", flow.request.host, classification)
+            if not ref:
+                return
+            done = watermark.apply_to_request(flow.request, norm, ref, classification, mcfg.watermark_visible)
+            if done:
+                event["watermark"] = {"ref": ref, "files": done}
+        except Exception as e:
+            logger.warning("upload watermarking failed; forwarding the file as is", extra={"error": type(e).__name__})
 
     @staticmethod
     def _apply_masks(flow: http.HTTPFlow, norm, replacements: dict[str, str]) -> None:
@@ -768,11 +866,11 @@ class DualDLPAddon(DLPAddon):
         """Record the failure; True when failure_mode lets the response through."""
         try:
             ctx = self._response_context(flow)
-            extra = ctx.extra(len(flow.request.raw_content or b""), len((flow.response.raw_content or b"")))
+            extra = ctx.extra(len(flow.request.raw_content or b""), len((flow.response.raw_content or b"")))  # nosec B610
             self._failure_event("response", flow, flow.request.headers.get("X-Request-ID", "unknown"),
                                 ctx, exc, extra)
         except Exception:
-            pass
+            logger.warning("Could not record the response failure event", exc_info=True)
         return self.fail_open
 
     async def _handle_response(self, flow: http.HTTPFlow):
@@ -790,22 +888,36 @@ class DualDLPAddon(DLPAddon):
         if flow.request.headers.get("X-Request-ID") is None:
             return  # health probe or a response we generated
         content = resp.content or b""
+        ctx = self._response_context(flow)
+        if (getattr(self.runtime.cfg, "response_scope", "genai") == "genai"
+                and ctx.category != "genai" and ctx.activity != "download"):
+            return
         if len(content) > MAX_BODY_BYTES:
             raise _ResponseTooLarge("response too large to inspect")
-        ctx = self._response_context(flow)
-        extra = ctx.extra(len(flow.request.raw_content or b""), len(resp.raw_content or b""))
+        extra = ctx.extra(len(flow.request.raw_content or b""), len(resp.raw_content or b""))  # nosec B610
         request_id = flow.request.headers.get("X-Request-ID", "unknown")
         host, client, identity = flow.request.host, _client(flow), self._flow_identity(flow)
         ctype = resp.headers.get("Content-Type", "")
+        download = ctx.activity == "download"
+        if download:
+            extra["download_name"] = _download_name(resp.headers.get("Content-Disposition", ""), flow.request.path)
 
         def check():
             # Decoding and scanning a page is CPU work: keep it off the event loop.
             norm = normalize("", [], [], content, ctype)
-            return (norm, *self.runtime.inspect_response(norm, request_id, host, client,
-                                                         extra=extra, identity=identity))
+            return (norm, *self.runtime.inspect_response(norm, request_id, host, client, extra=extra,
+                                                         identity=identity, body=content if download else None))
 
         norm, action, replacements, event = await asyncio.to_thread(check)
         if not event.get("enforced", True):
+            return
+        wm = (event.get("download_intel") or {}).get("watermark")
+        if action == Action.ALLOW and wm:
+            marked = await asyncio.to_thread(watermark.apply, content, extra.get("download_name") or "", wm["ref"],
+                                             wm.get("classification", ""), bool(wm.get("visible")))
+            if marked:
+                resp.content = marked
+                event["watermark"] = {"ref": wm["ref"]}
             return
         if action == Action.BLOCK:
             _deny(flow, Action.BLOCK, event, status=502)
@@ -861,9 +973,9 @@ class DualDLPAddon(DLPAddon):
             await self._inspect_ws_message(flow, msg, ctx, request_id)
         except Exception as e:
             try:
-                self._failure_event("request", flow, request_id, ctx, e, ctx.extra(len(msg.content or b"")))
+                self._failure_event("request", flow, request_id, ctx, e, ctx.extra(len(msg.content or b"")))  # nosec B610
             except Exception:
-                pass
+                logger.warning("Could not record the WebSocket failure event", exc_info=True)
             if not self.fail_open:
                 msg.drop()
 
@@ -879,7 +991,7 @@ class DualDLPAddon(DLPAddon):
             norm = normalize("", [], [], text.encode("utf-8"), ctype)
         result = await self.runtime.inspect(
             norm, request_id, flow.request.host, _client(flow),
-            extra=ctx.extra(len(content)), adjust=traffic_adjuster(self.runtime.cfg, ctx),
+            extra=ctx.extra(len(content)), adjust=traffic_adjuster(self.runtime.cfg, ctx),  # nosec B610
             identity=self._flow_identity(flow),
         )
         try:

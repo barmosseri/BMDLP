@@ -42,7 +42,7 @@ proxy_verify.log
 proxy_obs.log
 
 # Project specific
-# Runtime snapshot written before each `aidlp add-term`.
+# Runtime snapshot written before each `bmdlp add-term`.
 terms.txt.bak
 # CI scratch: licence inventory and the pinned scanner binary.
 licenses-python.csv

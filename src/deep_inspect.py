@@ -10,6 +10,7 @@ import base64
 import binascii
 import bz2
 import codecs
+import functools
 import html
 import io
 import lzma
@@ -63,21 +64,48 @@ class Budget:
             )
 
 
+@functools.lru_cache(maxsize=4)
 def deobfuscate(text: str) -> str:
     """Undo encodings that hide a term from keyword matching but not from a
     reader: percent-encoding (twice, for double-encoded paths), HTML
     entities, compatibility forms (full-width letters, ligatures) and
-    invisible format characters (zero-width space, soft hyphen)."""
+    invisible format characters (zero-width space, soft hyphen).
+
+    Pure, and called several times on the same body by the residual checks,
+    so recent results are memoised."""
     out = text
     for _ in range(2):
-        decoded = urllib.parse.unquote_plus(out)
+        decoded = urllib.parse.unquote_plus(out) if "%" in out or "+" in out else out
         if decoded == out:
             break
         out = decoded
-    out = html.unescape(out)
+    if "&" in out:
+        out = html.unescape(out)
+    if out.isascii():
+        # NFKC and the Cf / confusable passes cannot change ASCII text.
+        return out
     out = unicodedata.normalize("NFKC", out)
-    out = "".join(c for c in out if unicodedata.category(c) != "Cf")
+    out = strip_format_chars(out)
     return fold_confusables(out)
+
+
+def strip_format_chars(text: str) -> str:
+    """`text` without invisible format (Cf) characters."""
+    if text.isascii():
+        return text
+    return "".join(c for c in text if c.isascii() or unicodedata.category(c) != "Cf")
+
+
+def printable_ratio(text: str, extra: str = "\r\n\t") -> float:
+    """Share of characters in `text` that are printable or in `extra`."""
+    if not text:
+        return 0.0
+    if text.isprintable():
+        return 1.0
+    stripped = text.translate({ord(c): None for c in extra})
+    if stripped.isprintable():
+        return 1.0
+    return sum(1 for c in text if c.isprintable() or c in extra) / len(text)
 
 
 # Cyrillic and Greek letters drawn like Latin ones ("ѕесrеt" in Cyrillic
@@ -101,13 +129,16 @@ _CONFUSABLE_WORD = re.compile(
 )
 
 
+_CONFUSABLE_ANY = re.compile(f"[{_CONFUSABLE_CHARS}]")
+
+
 def fold_confusables(text: str) -> str:
-    if not any(c in _CONFUSABLES for c in text):
+    if text.isascii() or not _CONFUSABLE_ANY.search(text):
         return text
 
     def fold(m):
         word = m.group(0)
-        return word.translate(_CONFUSABLE_TABLE) if any(c in _CONFUSABLES for c in word) else word
+        return word.translate(_CONFUSABLE_TABLE) if _CONFUSABLE_ANY.search(word) else word
 
     return _CONFUSABLE_WORD.sub(fold, text)
 
@@ -166,8 +197,7 @@ def as_text(data: bytes) -> str | None:
         return None
     if not text:
         return None
-    printable = sum(1 for c in text if c.isprintable() or c in "\r\n\t")
-    return text if printable >= 0.85 * len(text) else None
+    return text if printable_ratio(text) >= 0.85 else None
 
 
 def base64_payloads(text: str) -> list[bytes]:
@@ -298,12 +328,12 @@ def _extract_zip(data: bytes, budget: Budget, depth: int):
         budget.take(info.file_size)
         try:
             member = archive.read(info)
-        except Exception:
+        except Exception as exc:
             if "unreadable_archive" in TOLERATED_CODES:
                 continue
             raise ExtractionError(
                 415, "unreadable_archive", "Archive member cannot be read"
-            )
+            ) from exc
         texts.extend(extract(member, budget, depth + 1))
     return texts
 
@@ -387,10 +417,10 @@ def decode_part(headers: dict, body: bytes) -> bytes | str | None:
     if cte == "base64":
         try:
             body = base64.b64decode(re.sub(rb"\s+", b"", body))
-        except (binascii.Error, ValueError):
+        except (binascii.Error, ValueError) as exc:
             raise ExtractionError(
                 400, "invalid_encoding", "Multipart part is not valid base64"
-            )
+            ) from exc
     elif cte == "quoted-printable":
         body = quopri.decodestring(body)
 
@@ -402,10 +432,10 @@ def decode_part(headers: dict, body: bytes) -> bytes | str | None:
     if charset:
         try:
             charset = codecs.lookup(charset).name
-        except LookupError:
+        except LookupError as exc:
             raise ExtractionError(
                 415, "unsupported_charset", f"Unsupported charset: {charset}"
-            )
+            ) from exc
         if charset not in ("utf-8", "ascii"):
             return body.decode(charset, errors="replace")
 
@@ -420,9 +450,14 @@ def decode_part(headers: dict, body: bytes) -> bytes | str | None:
 
 # --------------------------------------------------------- obfuscation
 
-_PCT_TOKEN = re.compile(r"\S*%[0-9A-Fa-f]{2}\S*")
-_ENTITY_TOKEN = re.compile(r"\S*&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,9});\S*")
-_ESCAPE_TOKEN = re.compile(r"\S*\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})\S*")
+# Markers searched for inside each whitespace-delimited token. A single
+# `\S*marker\S*` regex backtracks quadratically over long runs without
+# whitespace (minified JavaScript in a web page took minutes and starved the
+# proxy), so tokens are split first and each one is searched once.
+_TOKEN = re.compile(r"\S+")
+_PCT_TOKEN = re.compile(r"%[0-9A-Fa-f]{2}")
+_ENTITY_TOKEN = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,9});")
+_ESCAPE_TOKEN = re.compile(r"\\(?:u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})")
 _ESCAPE = re.compile(r"\\u([0-9A-Fa-f]{4})|\\x([0-9A-Fa-f]{2})")
 _B64_CANDIDATE = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
 _STRING_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.){0,200})"|\'((?:[^\'\\\n]|\\.){0,200})\'')
@@ -442,10 +477,12 @@ def _plain_token(word: str) -> str:
     return fold_confusables(out)
 
 
-def _changed_tokens(regex, text: str, decode) -> str:
+def _changed_tokens(marker, text: str, decode) -> str:
     out = []
-    for m in regex.finditer(text):
+    for m in _TOKEN.finditer(text):
         token = m.group(0)
+        if not marker.search(token):
+            continue
         try:
             decoded = decode(token)
         except (ValueError, UnicodeError):
@@ -545,7 +582,8 @@ def string_joins(text: str) -> list[str]:
 
 def _decode_once(text: str):
     """(method, decoded text) for each way `text` hides something."""
-    if not text.isascii() or any(unicodedata.category(c) == "Cf" for c in text):
+    # ASCII text never contains a format (Cf) character.
+    if not text.isascii():
         changed = []
         for word in text.split():
             plain = _plain_token(word)
@@ -811,8 +849,8 @@ class FileInspector:
         try:
             archive = zipfile.ZipFile(io.BytesIO(data))
             infos = [i for i in archive.infolist() if not i.is_dir()]
-        except (zipfile.BadZipFile, ValueError, OSError, RuntimeError):
-            raise ExtractionError(415, "corrupted_file", "The archive is damaged")
+        except (zipfile.BadZipFile, ValueError, OSError, RuntimeError) as exc:
+            raise ExtractionError(415, "corrupted_file", "The archive is damaged") from exc
         self._count(len(infos))
         outside = binary_strings(zip_outside(data, archive.infolist()))
         if len(outside) > MAX_STRINGS_CHARS:
@@ -849,8 +887,8 @@ class FileInspector:
         limit = max(self.budget.remaining, 0) + 1
         try:
             out, _ = decompress_members(kind, data, limit)
-        except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError):
-            raise ExtractionError(415, "corrupted_file", "The compressed file is damaged")
+        except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError) as exc:
+            raise ExtractionError(415, "corrupted_file", "The compressed file is damaged") from exc
         self.budget.take(len(out))
         return out
 
@@ -858,8 +896,8 @@ class FileInspector:
         try:
             archive = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
             infos = [i for i in archive.getmembers() if i.isfile()]
-        except (tarfile.TarError, OSError, EOFError, ValueError):
-            raise ExtractionError(415, "corrupted_file", "The archive is damaged")
+        except (tarfile.TarError, OSError, EOFError, ValueError) as exc:
+            raise ExtractionError(415, "corrupted_file", "The archive is damaged") from exc
         self._count(len(infos))
         self._names([i.name for i in infos], label, report)
         for n, info in enumerate(infos):
@@ -886,13 +924,13 @@ class FileInspector:
                 sizes = [int(i.uncompressed or 0) for i in infos]
                 self.budget.take(sum(sizes))
                 factory = BytesIOFactory(max(sizes, default=0) + 1)
-                archive.extractall(factory=factory)
+                archive.extractall(factory=factory)  # nosec B202 - py7zr into memory, size-budgeted above
         except ExtractionError:
             raise
-        except e7.PasswordRequired:
-            raise ExtractionError(415, "encrypted_content", "The archive is password-protected")
-        except Exception:
-            raise ExtractionError(415, "corrupted_file", "The archive is damaged")
+        except e7.PasswordRequired as exc:
+            raise ExtractionError(415, "encrypted_content", "The archive is password-protected") from exc
+        except Exception as exc:
+            raise ExtractionError(415, "corrupted_file", "The archive is damaged") from exc
         for n, info in enumerate(infos):
             product = factory.products.get(info.filename)
             if product is None:
@@ -911,10 +949,10 @@ class FileInspector:
             infos = [i for i in archive.infolist() if not i.is_dir()]
         except ExtractionError:
             raise
-        except rarfile.PasswordRequired:
-            raise ExtractionError(415, "encrypted_content", "The archive is password-protected")
-        except Exception:
-            raise ExtractionError(415, "corrupted_file", "The archive is damaged")
+        except rarfile.PasswordRequired as exc:
+            raise ExtractionError(415, "encrypted_content", "The archive is password-protected") from exc
+        except Exception as exc:
+            raise ExtractionError(415, "corrupted_file", "The archive is damaged") from exc
         self._count(len(infos))
         self._names([i.filename for i in infos], label, report)
         for n, info in enumerate(infos):
@@ -925,9 +963,9 @@ class FileInspector:
             self.budget.take(info.file_size)
             try:
                 member = archive.read(info)
-            except (rarfile.RarCannotExec, rarfile.RarExecError):
+            except (rarfile.RarCannotExec, rarfile.RarExecError) as exc:
                 # Unpacking RAR needs an external unrar / 7-Zip / bsdtar tool.
-                raise ExtractionError(415, "rar_tool_missing", "No RAR unpacking tool is installed")
+                raise ExtractionError(415, "rar_tool_missing", "No RAR unpacking tool is installed") from exc
             except rarfile.PasswordRequired:
                 report.unscannable.append(("encrypted", sub, "encrypted_content"))
                 continue
@@ -1010,8 +1048,8 @@ class FileInspector:
                         self._inspect(stream, "", "", f"{label}/{n}", depth + 1, report)
             except ExtractionError:
                 raise
-            except Exception:
-                raise ExtractionError(415, "corrupted_file", "The document is damaged")
+            except Exception as exc:
+                raise ExtractionError(415, "corrupted_file", "The document is damaged") from exc
         else:
             # An object embedded in a legacy document (e.g. a workbook inside a
             # Word file) keeps its own signature: open it where it starts.
@@ -1042,7 +1080,7 @@ class FileInspector:
             )
         except ocr.OCRError as e:
             code = {"oversized": "file_too_large", "corrupted": "corrupted_file"}.get(e.kind, "ocr_unavailable")
-            raise ExtractionError(415, code, str(e))
+            raise ExtractionError(415, code, str(e)) from e
         if text.strip():
             report.texts.append((f"{label}:ocr", text))
 

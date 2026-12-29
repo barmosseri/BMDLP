@@ -50,7 +50,7 @@ class Category(str, Enum):
     PII = "PII"
     FINANCIAL = "FINANCIAL"
     CREDENTIAL = "CREDENTIAL"
-    SECRET = "SECRET"
+    SECRET = "SECRET"  # nosec B105 - not a credential
     HEALTH = "HEALTH"
     CONFIDENTIAL = "CONFIDENTIAL"
     SOURCE_CODE = "SOURCE_CODE"

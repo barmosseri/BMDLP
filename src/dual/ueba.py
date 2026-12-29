@@ -52,6 +52,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import secrets
 import threading
@@ -61,6 +62,7 @@ from collections import Counter
 
 from src.dual.analytics import CLASS_LABELS, bucket_of, is_prompt, is_upload
 
+logger = logging.getLogger("dual_dlp")
 DAY = 86400.0
 HOUR = 3600.0
 SAVE_EVERY = 60.0
@@ -244,7 +246,7 @@ def iforest(rows: list, seed: int = 0, trees: int = FOREST_TREES, sample: int = 
     """Train on `rows` (equal-length lists of floats)."""
     import random
 
-    rnd = random.Random(seed)
+    rnd = random.Random(seed)  # nosec B311 - reproducible model sampling, not security
     size = min(sample, len(rows))
     # Deeper than the classic log2(size) limit: splits on metrics that never
     # varied use up depth without separating ordinary days.
@@ -801,7 +803,7 @@ class UebaEngine:
         try:
             self._audit_cb(action, **fields)
         except Exception:  # auditing must never break the caller
-            pass
+            logger.warning("UEBA audit callback failed for %s", action, exc_info=True)
 
     def pseudonym(self, key: str) -> str:
         """Stable pseudonymous id for a profile key, e.g. `user-3fa9c2`."""

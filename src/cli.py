@@ -3,12 +3,12 @@ import os
 import requests
 import re
 import shutil
-import subprocess
+import subprocess  # nosec B404 - fixed argument lists only
 import sys
 import tempfile
 from typing import Optional
 
-from src import __version__
+from src import LEGACY_ENV_ADOPTED, __version__
 from src.config import config
 
 app = typer.Typer()
@@ -41,7 +41,7 @@ UPSTREAM_INSECURE_WARNING = (
 
 def _version_callback(value: bool):
     if value:
-        typer.echo(f"aidlp {__version__}")
+        typer.echo(f"bmdlp {__version__}")
         raise typer.Exit()
 
 
@@ -55,13 +55,13 @@ def main(
         help="Show the version and exit.",
     ),
 ):
-    """IAI ITC DLP proxy."""
+    """BMDLP proxy."""
 
 
 @app.command()
 def version():
     """Print the running version."""
-    typer.echo(f"aidlp {__version__}")
+    typer.echo(f"bmdlp {__version__}")
 
 
 @app.command()
@@ -77,19 +77,23 @@ def start(
     """
     Start the DLP Proxy.
     """
-    # Fall back to config.yaml / AIDLP_* env vars when not given on the CLI.
+    # Fall back to config.yaml / BMDLP_* env vars when not given on the CLI.
     port = port if port is not None else config.proxy.port
     host = host if host is not None else config.proxy.host
 
     if ssl_bump is not None or config.proxy.ssl_bump is not None:
         typer.secho(SSL_BUMP_DEPRECATED, fg=typer.colors.YELLOW, err=True)
+    if LEGACY_ENV_ADOPTED:
+        typer.secho("Using pre-rename variables " + ", ".join(sorted(LEGACY_ENV_ADOPTED))
+                    + "; rename them to BMDLP_* (setup-network.bat does this for its own).",
+                    fg=typer.colors.YELLOW, err=True)
 
     if upstream_insecure is None:
         upstream_insecure = config.proxy.upstream_insecure
 
     typer.echo(
         f"Starting DLP Proxy on {host}:{port}... "
-        f"(IAI ITC DLP, startup mode: {config.dual.mode})"
+        f"(BMDLP, startup mode: {config.dual.mode})"
     )
     if config.dual.dashboard_enabled:
         typer.echo(
@@ -143,9 +147,9 @@ def start(
 
     try:
         _launch(exe, cmd, env)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
         typer.echo("Error: mitmdump not found. Are you in the poetry shell?")
-        raise typer.Exit(EXIT_MITMDUMP_MISSING)
+        raise typer.Exit(EXIT_MITMDUMP_MISSING) from exc
 
 
 RESTART_EXIT_CODE = 75  # src/dual/entry.py exits with this when its code changed
@@ -156,7 +160,7 @@ def _launch(exe, cmd, env):
     it when it exits asking for a restart after a code change."""
     while True:
         try:
-            rc = subprocess.call([exe, *cmd[1:]], env=env)
+            rc = subprocess.call([exe, *cmd[1:]], env=env)  # nosec B603 - fixed argument list, no shell
         except KeyboardInterrupt:
             rc = 130
         if rc != RESTART_EXIT_CODE:
@@ -167,17 +171,17 @@ def _launch(exe, cmd, env):
 def _dashboard_stats() -> dict | None:
     """Read live counters from the dashboard's /api/stats (the dual pipeline).
 
-    Needs DIDLP_ADMIN_PASSWORD (and DIDLP_ADMIN_USER if the admin isn't "admin").
+    Needs BMDLP_ADMIN_PASSWORD (and BMDLP_ADMIN_USER if the admin isn't "admin").
     """
-    password = os.environ.get("DIDLP_ADMIN_PASSWORD")
+    password = os.environ.get("BMDLP_ADMIN_PASSWORD")
     if not password:
         return None
     host = config.dual.dashboard_host
-    if host in ("0.0.0.0", "::", ""):
+    if host in ("0.0.0.0", "::", ""):  # nosec B104 - wildcard host is normalized here, not bound
         host = "127.0.0.1"
     base = f"http://{host}:{config.dual.dashboard_port}"
     with requests.Session() as s:
-        s.post(f"{base}/login", data={"username": os.environ.get("DIDLP_ADMIN_USER", "admin"),
+        s.post(f"{base}/login", data={"username": os.environ.get("BMDLP_ADMIN_USER", "admin"),
                                       "password": password}, timeout=10)
         r = s.get(f"{base}/api/stats", timeout=10)
         if r.status_code != 200 or "json" not in r.headers.get("content-type", ""):
@@ -188,7 +192,7 @@ def _dashboard_stats() -> dict | None:
 @app.command()
 def stats():
     """
-    Show live stats from the dashboard (or the legacy Prometheus endpoint).
+    Show live stats from the dashboard (or the Prometheus endpoint).
     """
     try:
         snap = _dashboard_stats()
@@ -215,15 +219,15 @@ def stats():
     except Exception as e:
         typer.echo(f"Failed to fetch metrics from {metrics_url}: {e}")
         typer.echo("Ensure the proxy is running.")
-        typer.echo("Set DIDLP_ADMIN_PASSWORD to read the live dashboard stats instead.")
-        return
+        typer.echo("Set BMDLP_ADMIN_PASSWORD to read the live dashboard stats instead.")
+        raise typer.Exit(1) from e
 
     # Parse simple metrics using regex
     def get_metric(name):
         match = re.search(f"^{re.escape(name)} ([\\d\\.eE+-]+)", metrics, re.MULTILINE)
         return float(match.group(1)) if match else 0
 
-    def sum_labelled_metric(name):
+    def sum_labelled_metric(name, label_filter=""):
         """Sum a labelled counter across its label values.
 
         dlp_pii_detected_total is emitted per type, as
@@ -231,8 +235,17 @@ def stats():
         pattern above never matches it -- which is why it was missing from
         this command despite README listing it.
         """
-        pattern = rf"^{re.escape(name)}\{{[^}}]*\}} ([\d\.eE+-]+)"
+        pattern = rf"^{re.escape(name)}\{{[^}}]*{re.escape(label_filter)}[^}}]*\}} ([\d\.eE+-]+)"
         return sum(float(v) for v in re.findall(pattern, metrics, re.MULTILINE))
+
+    if re.search(r"^bmdlp_requests_total ", metrics, re.MULTILINE):
+        typer.echo("DLP Proxy Stats (Prometheus):")
+        typer.echo(f"  Total Requests: {int(get_metric('bmdlp_requests_total'))}")
+        for action in ("allow", "mask", "block", "review"):
+            n = sum_labelled_metric("bmdlp_decisions_total", f'action="{action}"')
+            typer.echo(f"  {action.capitalize()}: {int(n)}")
+        typer.echo(f"  Entities Detected: {int(sum_labelled_metric('bmdlp_entities_detected_total'))}")
+        return
 
     total_requests = get_metric("dlp_requests_total")
     redacted_requests = get_metric("dlp_redacted_total")

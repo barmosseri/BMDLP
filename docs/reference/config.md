@@ -1,6 +1,6 @@
 # Configuration Reference
 
-IAI ITC DLP reads its settings from `config.yaml` in the root directory.
+BMDLP reads its settings from `config.yaml` in the root directory.
 
 ## Structure
 
@@ -48,7 +48,7 @@ not this setting.
 :::
 
 ::: danger The proxy authorises nobody without `auth_token`
-`aidlp` doesn't identify its callers. Anything that can reach the port can use
+`bmdlp` doesn't identify its callers. Anything that can reach the port can use
 it to relay requests to whatever upstream they name, and can read the
 unauthenticated Prometheus endpoint.
 
@@ -65,7 +65,7 @@ So since **3.0.0**:
 - `/_health` stays reachable without credentials, for container health checks.
 
 Generate a token with `openssl rand -hex 32` and pass it in through
-`AIDLP_PROXY__AUTH_TOKEN`. Don't commit it to `config.yaml`.
+`BMDLP_PROXY__AUTH_TOKEN`. Don't commit it to `config.yaml`.
 :::
 
 ::: warning Internal upstreams are refused by default
@@ -95,12 +95,12 @@ refused at startup.
 | `replacement_token` | `string` | `[REDACTED]` | The string used to replace sensitive data. |
 | `secrets_provider.type` | `string` | `file` | Source of static terms. Options: `file`, `vault`. |
 | `secrets_provider.vault.url` | `string` | - | URL of the Vault server (e.g., `http://localhost:8200`). |
-| `secrets_provider.vault.path` | `string` | - | Path to the KV secret (e.g., `aidlp/terms`). |
+| `secrets_provider.vault.path` | `string` | - | Path to the KV secret (e.g., `bmdlp/terms`). |
 | `secrets_provider.vault.token` | `string` | - | Vault token. **Recommended:** Use `VAULT_TOKEN` env var instead. |
 
 ### The terms file
 
-`terms.txt` is rewritten atomically. `aidlp add-term` copies the current file to
+`terms.txt` is rewritten atomically. `bmdlp add-term` copies the current file to
 `terms.txt.bak`, writes the full new contents to a temporary file in the same
 directory, `fsync`s it, and renames it into place. If a run gets interrupted, you're left
 with the old file or the new one, never a truncated trailing line.
@@ -136,15 +136,15 @@ To use the large model, build your own image with the extra
 
 ## Environment Variables
 
-Any setting can come from an `AIDLP_`-prefixed variable, with `__` to step into
-nested keys. For example, `AIDLP_DLP__SECRETS_PROVIDER__TYPE` maps to
+Any setting can come from an `BMDLP_`-prefixed variable, with `__` to step into
+nested keys. For example, `BMDLP_DLP__SECRETS_PROVIDER__TYPE` maps to
 `dlp.secrets_provider.type`.
 
 ### Precedence
 
 Highest first:
 
-1. Environment variables (`AIDLP_*`)
+1. Environment variables (`BMDLP_*`)
 2. `config.yaml`
 3. Built-in defaults
 
@@ -157,9 +157,9 @@ outrank every other source in `pydantic-settings`. So the file **beat** the
 environment. That's the opposite of what this page and the README described,
 and the opposite of what `docker-compose.yml` assumed.
 
-It went wrong quietly. An `AIDLP_PROXY__UPSTREAM_INSECURE=false` meant to
+It went wrong quietly. An `BMDLP_PROXY__UPSTREAM_INSECURE=false` meant to
 harden a deployment could be undone by a stale `upstream_insecure: true` in a
-file. An `AIDLP_DLP__ML_ENABLED=true` could be silently overridden, switching
+file. An `BMDLP_DLP__ML_ENABLED=true` could be silently overridden, switching
 ML redaction off altogether.
 
 Since 2.1.0 the order above holds. Startup also logs a warning naming every
@@ -183,7 +183,7 @@ proxy:
   metrics_port: 9090
   # The metrics endpoint is unauthenticated; keep it off the network.
   metrics_host: 127.0.0.1
-  # Shared secret for Proxy-Authorization. Prefer AIDLP_PROXY__AUTH_TOKEN.
+  # Shared secret for Proxy-Authorization. Prefer BMDLP_PROXY__AUTH_TOKEN.
   # auth_token: null
   # Skip verification of the upstream certificate. Leave this false.
   upstream_insecure: false
@@ -221,7 +221,7 @@ dlp:
     type: "vault"
     vault:
       url: "http://localhost:8200"
-      path: "aidlp/terms"
+      path: "bmdlp/terms"
       # Token can also be set via VAULT_TOKEN env var
       # token: "hvs.xxx"
 ```

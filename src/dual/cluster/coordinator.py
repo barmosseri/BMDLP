@@ -1,7 +1,7 @@
 """Multi-process deployment: one coordinator, N proxy workers.
 
     python -m src.dual.cluster --ports 8080,8090,8091 -- mitmdump -s src/dual/entry.py ...
-    (aidlp start / start.bat do this when proxy.workers > 1)
+    (bmdlp start / start.bat do this when proxy.workers > 1)
 
 Python runs CPU-bound code on one core per process, and inspecting
 decrypted traffic is CPU-bound. So the proxy runs as several mitmdump
@@ -38,7 +38,7 @@ import os
 import secrets
 import signal
 import socket
-import subprocess
+import subprocess  # nosec B404 - fixed argument lists only
 import sys
 import threading
 import time
@@ -63,7 +63,7 @@ def handlers(rt) -> dict:
         # The stored event, so the notice and the dashboard share one object.
         return rt.notices.issue(client, merged(event), fp_key, held=held)
 
-    def finalize(event: dict, token: str = "") -> None:
+    def finalize(event: dict, token: str = "") -> None:  # nosec B107 - not a credential
         stored = merged(event)
         rt.alerts.notify(stored)
         if token:
@@ -92,6 +92,11 @@ def handlers(rt) -> dict:
         "behavior.summary": rt.behavior.summary,
         "ueba.assess": rt.ueba.assess,
         "ueba.summary_for_ai": rt.ueba.summary_for_ai,
+        "behavioral.assess": rt.behavioral.assess,
+        "behavioral.observe_content": rt.behavioral.observe_content,
+        "behavioral.justification_review": rt.behavioral.justification_review,
+        "behavioral.on_download": rt.behavioral.on_download,
+        "behavioral.upload_watermark": rt.behavioral.upload_watermark,
         "sync.observe": sync("observe"),
         "sync.record_reconcile": sync("record_reconcile"),
         "identity.resolve": res.resolve,
@@ -145,7 +150,7 @@ class Worker:
         log = open(self.log_path, "ab", buffering=0)
         log.write(f"\n===== worker {self.index} starting on port {self.port} at {time.ctime()} =====\n".encode())
         try:
-            self.proc = subprocess.Popen(self.cmd, env=self.env, stdout=log, stderr=subprocess.STDOUT,
+            self.proc = subprocess.Popen(self.cmd, env=self.env, stdout=log, stderr=subprocess.STDOUT,  # nosec B603
                                          stdin=subprocess.DEVNULL, creationflags=flags,
                                          start_new_session=os.name != "nt")
         finally:
@@ -203,7 +208,7 @@ class Supervisor:
                 uptime = time.monotonic() - w.started
                 w.restarts = 0 if uptime > 60 else w.restarts + 1
                 delay = min(30.0, 0.5 * 2 ** min(w.restarts, 6))
-                print(f"[IAI ITC DLP] Proxy worker {w.index} (port {w.port}) exited with code {rc}; "
+                print(f"[BMDLP] Proxy worker {w.index} (port {w.port}) exited with code {rc}; "
                       f"restarting in {delay:.0f}s. Log: {w.log_path}", flush=True)
                 if self.stopping.wait(delay):
                     return
@@ -243,10 +248,10 @@ def main(argv: list[str] | None = None) -> int:
     # Warnings and errors only by default: every recorded event also logs an
     # INFO line, and at hundreds of events a second the console becomes the
     # bottleneck (decisions reach the dashboard and SIEM anyway).
-    logging.basicConfig(level=os.environ.get("DIDLP_LOG_LEVEL", "WARNING").upper(),
+    logging.basicConfig(level=os.environ.get("BMDLP_LOG_LEVEL", "WARNING").upper(),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     dual = config.dual
-    print(f"[IAI ITC DLP] Coordinator starting: {len(ports)} proxy workers on ports "
+    print(f"[BMDLP] Coordinator starting: {len(ports)} proxy workers on ports "
           f"{', '.join(map(str, ports))}", flush=True)
     engine = DLPEngine()
     runtime = DualRuntime(dual, engine)
@@ -256,6 +261,9 @@ def main(argv: list[str] | None = None) -> int:
         from src.dual.dashboard import start_dashboard
 
         start_dashboard(runtime, dual.dashboard_host, dual.dashboard_port)
+    from src.dual.metrics import start_metrics
+
+    start_metrics(runtime, cluster=True)  # the coordinator's stats aggregate every worker
 
     listen_host = _option(base_cmd, "--listen-host", config.proxy.host)
     confdir = _set_option(base_cmd, "confdir", "~/.mitmproxy")
@@ -265,10 +273,10 @@ def main(argv: list[str] | None = None) -> int:
         from src.dual.pac import PacServer
 
         try:
-            pac = PacServer(listen_host or "0.0.0.0", p.pac_port, ports[0], confdir, p.public_host,
+            pac = PacServer(listen_host or "0.0.0.0", p.pac_port, ports[0], confdir, p.public_host,  # nosec B104
                             p.pac_bypass, p.pac_fallback_direct, runtime=runtime, proxy_ports=ports)
             pac.start()
-            host = p.public_host or (_lan_ip() if listen_host in ("", "0.0.0.0", "::") else listen_host)
+            host = p.public_host or (_lan_ip() if listen_host in ("", "0.0.0.0", "::") else listen_host)  # nosec B104
             runtime.pac_base = f"http://{host}:{p.pac_port}"
             runtime.pac_server = pac
         except OSError as e:
@@ -280,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     log_dir = os.path.join(dual.data_dir, "logs")
     os.makedirs(log_dir, exist_ok=True)
     env = {**os.environ, ENV_ADDR: f"{rpc.address[0]}:{rpc.address[1]}", ENV_KEY: authkey.hex(),
-           "DIDLP_WATCH_SOURCES": "0", "PYTHONPATH": sourcewatch.ROOT}
+           "BMDLP_WATCH_SOURCES": "0", "PYTHONPATH": sourcewatch.ROOT}
     if runtime.pac_base:
         env[ENV_PAC_BASE] = runtime.pac_base
     workers = [
@@ -293,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     done = threading.Event()
 
     def restart() -> None:
-        print("[IAI ITC DLP] Source code changed while running. Restarting the proxy...", flush=True)
+        print("[BMDLP] Source code changed while running. Restarting the proxy...", flush=True)
         exit_code["rc"] = sourcewatch.RESTART_EXIT_CODE
         done.set()
 
@@ -308,10 +316,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if not supervisor.start():
-            print(f"[IAI ITC DLP] A proxy worker did not start. See {log_dir}", flush=True)
+            print(f"[BMDLP] A proxy worker did not start. See {log_dir}", flush=True)
             exit_code["rc"] = 1
             return 1
-        print(f"[IAI ITC DLP] All {len(ports)} proxy workers are running. Worker logs: {log_dir}", flush=True)
+        print(f"[BMDLP] All {len(ports)} proxy workers are running. Worker logs: {log_dir}", flush=True)
         threading.Thread(target=supervisor.watch, name="cluster-supervisor", daemon=True).start()
         if sourcewatch.enabled():
             sourcewatch.watch(restart)

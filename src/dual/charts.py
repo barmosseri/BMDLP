@@ -57,7 +57,8 @@ def _breakdown(counts: Counter) -> str:
 
 
 def _svg(w: int, h: int, body: list[str], label: str) -> Markup:
-    return Markup(
+    # Callers escape all user-derived text; the rest is numbers and fixed names.
+    return Markup(  # nosec B704
         f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{escape(label)}" {FONT} font-size="12">'
         + "".join(body) + "</svg>"
     )

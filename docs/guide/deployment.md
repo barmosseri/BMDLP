@@ -1,6 +1,6 @@
 # Deployment Patterns
 
-How to run IAI ITC DLP in production.
+How to run BMDLP in production.
 
 ## Docker Compose
 
@@ -9,7 +9,7 @@ Use Docker Compose for a full stack with Prometheus and Grafana (optional). The 
 ```yaml
 version: '3.8'
 services:
-  aidlp:
+  bmdlp:
     build: .
     # Published to loopback only. Docker publishes to every host interface
     # unless you say otherwise, which would bypass proxy.host entirely.
@@ -30,15 +30,15 @@ services:
       - VAULT_TOKEN=${VAULT_TOKEN}
       # Inside the container the proxy must bind every interface for the
       # port publishing above to reach it.
-      - AIDLP_PROXY__HOST=0.0.0.0
-      - AIDLP_PROXY__METRICS_HOST=0.0.0.0
+      - BMDLP_PROXY__HOST=0.0.0.0
+      - BMDLP_PROXY__METRICS_HOST=0.0.0.0
       # Mandatory on any non-loopback bind: without it the proxy refuses
       # to relay rather than serve as an open proxy.
-      - AIDLP_PROXY__AUTH_TOKEN=${AIDLP_PROXY_AUTH_TOKEN:?supply a secret of your own}
+      - BMDLP_PROXY__AUTH_TOKEN=${BMDLP_PROXY_AUTH_TOKEN:?supply a secret of your own}
 ```
 
 ::: danger The proxy is an open relay without a token
-`aidlp` does no authorisation of its own. Anyone who can open a connection
+`bmdlp` does no authorisation of its own. Anyone who can open a connection
 can make it fetch whatever upstream a request names, and can read the
 Prometheus endpoint.
 
@@ -93,7 +93,7 @@ into all of them, or clients will reject whichever replica they didn't trust.
 
 ## Terms File Durability
 
-`terms.txt` is the only mutable state the proxy owns. `aidlp add-term` writes it
+`terms.txt` is the only mutable state the proxy owns. `bmdlp add-term` writes it
 atomically: snapshot to `terms.txt.bak`, write a temp file, `fsync`, rename. A
 kill mid-write leaves the old contents or the new ones. Never a half-line that
 would load as a keyword on the next start.
@@ -118,20 +118,20 @@ Keep your static sensitive terms secure in HashiCorp Vault.
 
 1.  **Enable KV Secrets Engine**:
     ```bash
-    vault secrets enable -path=aidlp kv-v2
+    vault secrets enable -path=bmdlp kv-v2
     ```
 
 2.  **Write Secrets**:
     ```bash
-    vault kv put aidlp/terms \
+    vault kv put bmdlp/terms \
         term1="secret_project_x" \
         term2="api_key_123"
     ```
 
 3.  **Configure Policy**:
-    Create a policy `aidlp-policy.hcl`:
+    Create a policy `bmdlp-policy.hcl`:
     ```hcl
-    path "aidlp/data/terms" {
+    path "bmdlp/data/terms" {
       capabilities = ["read"]
     }
     ```
@@ -144,5 +144,5 @@ Keep your static sensitive terms secure in HashiCorp Vault.
         type: "vault"
         vault:
           url: "http://vault:8200"
-          path: "aidlp/terms"
+          path: "bmdlp/terms"
     ```

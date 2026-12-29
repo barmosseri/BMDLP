@@ -161,7 +161,7 @@ def test_provider_translation():
 
 
 def test_dashboard_intelligence_page(engine, tmp_path, monkeypatch):
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "correct horse battery")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "correct horse battery")
     addon = make_addon(engine, tmp_path)
     ensure_admin(addon.runtime)
     client = TestClient(create_app(addon.runtime))
@@ -196,7 +196,7 @@ async def test_agent_reports_identity_shown_on_events_cases_and_users(engine, tm
     rt.identities.wait()
     assert rt.identities.lookup("10.1.2.3") == {"host": "laptop7.corp.local", "user": "", "source": "dns", "seen": None}
 
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "pw-123456")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "pw-123456")
     monkeypatch.setattr("src.dual.dashboard._is_server", lambda ip, own: False)  # test clients are all loopback
     ensure_admin(rt)
     client = TestClient(create_app(rt))
@@ -237,7 +237,7 @@ def test_overview_traffic_charts(engine, tmp_path, monkeypatch):
     assert [charts._nice_max(v) for v in (3, 9, 30, 45)] == [4, 12, 40, 60]
     assert "&lt;x&gt;" in charts.hbars([("<x>", 3)], "t")
 
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "pw-123456")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "pw-123456")
     addon = make_addon(engine, tmp_path, mode="rules", gemma_enabled=False)
     req = flow(json.dumps({"prompt": f"my key is {AWS}"}).encode())
     import asyncio

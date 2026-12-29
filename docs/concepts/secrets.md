@@ -31,7 +31,7 @@ dlp:
     type: "vault"
     vault:
       url: "http://vault.example.com:8200"
-      path: "secret/data/aidlp/terms"
+      path: "secret/data/bmdlp/terms"
       token: "s.xxxx" # Optional: prefer VAULT_TOKEN env var
 ```
 
@@ -40,7 +40,7 @@ The proxy expects a **KV Version 2** secret at that path. It reads **every value
 
 **Example Vault Command:**
 ```bash
-vault kv put secret/aidlp/terms \
+vault kv put secret/bmdlp/terms \
     term1="super_secret_project" \
     term2="internal_password"
 ```

@@ -129,5 +129,5 @@ def verify_body(body_kind: str, body: bytes | None) -> None:
     if body_kind == "json":
         try:
             json.loads(body.decode("utf-8"))
-        except ValueError:
-            raise MaskingError("rebuilt_body_invalid")
+        except ValueError as exc:
+            raise MaskingError("rebuilt_body_invalid") from exc

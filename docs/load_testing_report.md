@@ -65,7 +65,7 @@ model, custom rules, UEBA and response inspection.
 
 ## Architecture under test
 
-With `workers` greater than 1, `aidlp start` runs:
+With `workers` greater than 1, `bmdlp start` runs:
 
 - **One coordinator process.** It owns all shared state:
   - the event log, review cases, statistics, alerts and SIEM;
@@ -92,7 +92,7 @@ not stall the other connections.
 2. **Coordinator console logging (fixed).** Profiling showed the coordinator
    spending a third of its time waiting on the console log lock, because it
    wrote one INFO line per decision. The coordinator console now shows
-   warnings only (set `DIDLP_LOG_LEVEL=INFO` for more), and worker updates
+   warnings only (set `BMDLP_LOG_LEVEL=INFO` for more), and worker updates
    are batched. Coordinator CPU dropped from about 105% to about 80% of one
    core at 1,000 users.
 3. **Inspection CPU (expected limit).** Workers now spend their time on real

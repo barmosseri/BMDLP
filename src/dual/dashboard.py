@@ -6,7 +6,7 @@ in-memory events, cases and stats, and writes settings to the encrypted
 settings file.
 
 Security:
-* One admin account. The password comes from DIDLP_ADMIN_PASSWORD on first
+* One admin account. The password comes from BMDLP_ADMIN_PASSWORD on first
   start (or a random one printed once to the console) and is stored as an
   scrypt hash in the encrypted settings file.
 * Signed, HttpOnly, SameSite=Strict session cookie with an expiry, backed by
@@ -26,6 +26,7 @@ import hmac
 import importlib.util
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import sys
@@ -41,7 +42,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from markupsafe import Markup, escape
 
 from src.dual.dlp_detector import BUILTIN_PATTERNS, PRESIDIO_MAP, VALIDATORS
-from src.dual import analytics, charts, dashboard_ueba, providers
+from src.dual import analytics, charts, dashboard_behavioral, dashboard_ueba, providers
 from src.dual.gemma import GemmaAnalyzer, GemmaSettings
 from src.dual.learning import SCOPES
 from src.dual.alerts import ALERT_ACTIONS, CHANNELS, DEFAULTS, SECRET_FIELDS
@@ -50,6 +51,7 @@ from src.dual.models import ACTIONS, Category, Severity
 from src.dual.runtime import MODES, DualRuntime
 from src.dual.store import LABELS
 
+logger = logging.getLogger("dual_dlp")
 TEMPLATES = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 LIVE_JS = Path(__file__).parent / "static" / "live.js"
 
@@ -77,7 +79,7 @@ def _softbreak(value) -> Markup:
     out = str(escape(value))
     for sep in ("+", ":", "-&gt;", ","):
         out = out.replace(sep, sep + "<wbr>")
-    return Markup(out)
+    return Markup(out)  # nosec B704 - escaped above; only <wbr> is added
 
 
 def _server_addresses() -> set[str]:
@@ -109,7 +111,7 @@ TEMPLATES.env.filters["bytes"] = charts.human_bytes
 TEMPLATES.env.filters["describe"] = analytics.describe
 TEMPLATES.env.globals["action_names"] = {"allow": "Allowed", "alert": "Alerted", "warn": "Warned", "mask": "Masked",
                                          "review": "Review", "block": "Blocked"}
-COOKIE = "didlp_session"
+COOKIE = "bmdlp_session"
 SESSION_TTL = 8 * 3600
 LOGIN_WINDOW, LOGIN_MAX = 300, 10
 
@@ -135,10 +137,10 @@ def check_password(password: str, record: dict) -> bool:
 
 
 def ensure_admin(runtime: DualRuntime) -> str | None:
-    """Create the admin account if missing. DIDLP_ADMIN_PASSWORD, when set,
+    """Create the admin account if missing. BMDLP_ADMIN_PASSWORD, when set,
     always (re)sets the password. Returns a generated password (to show
     once) or None."""
-    password = os.environ.get("DIDLP_ADMIN_PASSWORD")
+    password = os.environ.get("BMDLP_ADMIN_PASSWORD")
     if runtime.settings.get("admin") and not password:
         return None
     generated = None
@@ -178,7 +180,7 @@ def default_allowed_hosts(bind_host: str = "") -> set[str]:
     from src.config import config
 
     names = {"localhost", socket.gethostname(), socket.getfqdn(), bind_host, config.proxy.public_host or ""}
-    names.update(os.environ.get("DIDLP_ALLOWED_HOSTS", "").split(","))
+    names.update(os.environ.get("BMDLP_ALLOWED_HOSTS", "").split(","))
     return {n.strip().lower().rstrip(".") for n in names if n and n.strip()}
 
 
@@ -189,12 +191,12 @@ def create_app(  # noqa: C901
 ) -> FastAPI:
     """`allowed_hosts`: names accepted in the Host header (IP literals always
     are); None disables the check (tests). `start_dashboard` always sets it."""
-    app = FastAPI(title="IAI ITC DLP", docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(title="BMDLP", docs_url=None, redoc_url=None, openapi_url=None)
     secret = runtime.settings.get("session_secret")
     if not secret:
         secret = secrets.token_hex(32)
         runtime.settings.update("session_secret", secret)
-    signer = URLSafeTimedSerializer(secret, salt="didlp-session")
+    signer = URLSafeTimedSerializer(secret, salt="bmdlp-session")
     attempts: dict[str, list[float]] = {}
     # Server-side session ids: logout revokes the cookie even though its
     # signature and max-age are still valid. Kept (hashed) in the encrypted
@@ -234,10 +236,26 @@ def create_app(  # noqa: C901
         if not hmac.compare_digest(s.get("csrf", ""), token or ""):
             raise HTTPException(status_code=403, detail="invalid CSRF token")
 
+    def nav_badges() -> dict:
+        """Small counts shown next to rail links so pending work is visible from every page."""
+        out = {}
+        try:
+            out["/cases"] = len(runtime.cases.list("open"))
+        except Exception:
+            logger.debug("Open-case badge count failed", exc_info=True)
+        try:
+            hub = getattr(runtime, "behavioral", None)
+            if hub is not None and hub.cfg.enabled:
+                a = hub.attention()
+                out["/behavioral"] = a["high_risk"] + a["tuning"] + a["discovery"] + a["models"]
+        except Exception:
+            logger.debug("Behavioral badge count failed", exc_info=True)
+        return out
+
     def render(request: Request, name: str, s: dict | None, **ctx):
         resp = TEMPLATES.TemplateResponse(
             request, name, {"session": s, "mode": runtime.mode, "monitor": runtime.monitor_only,
-                            "all_actions": ACTIONS, **ctx}
+                            "all_actions": ACTIONS, "badges": nav_badges() if s else {}, **ctx}
         )
         resp.headers["Cache-Control"] = "no-store"
         resp.headers["X-Frame-Options"] = "DENY"
@@ -266,7 +284,7 @@ def create_app(  # noqa: C901
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         path = request.url.path
-        if request.method == "POST" and path != "/login":
+        if request.method == "POST" and path != "/login" and not path.startswith("/api/context/"):
             s = session(request) or {}
             outcome = "success" if response.status_code < 400 and s else "failure"
             runtime.siem.audit("logout" if path == "/logout" else "admin_change", user=s.get("user", ""),
@@ -406,10 +424,10 @@ def create_app(  # noqa: C901
         check_csrf(s, csrf)
         try:
             runtime.resolve_case(case_id, label, note, s["user"])
-        except KeyError:
-            raise HTTPException(404, "case not found")
-        except ValueError:
-            raise HTTPException(400, "unknown label")
+        except KeyError as exc:
+            raise HTTPException(404, "case not found") from exc
+        except ValueError as exc:
+            raise HTTPException(400, "unknown label") from exc
         return RedirectResponse("/cases", status_code=303)
 
     @app.post("/cases/{case_id}/exception")
@@ -423,8 +441,8 @@ def create_app(  # noqa: C901
             raise HTTPException(400, "unknown scope")
         try:
             exc = runtime.approve_exception(case_id, scope, max(0.0, min(days, 3650)), s["user"], note)
-        except KeyError:
-            raise HTTPException(404, "case not found")
+        except KeyError as err:
+            raise HTTPException(404, "case not found") from err
         except ValueError as e:
             return RedirectResponse(f"/cases?msg={_q(str(e))}", status_code=303)
         return RedirectResponse(f"/cases?msg={_q('Exception ' + exc['id'] + ' approved (' + scope + ')')}",
@@ -471,8 +489,8 @@ def create_app(  # noqa: C901
         def num(key, lo, hi):
             try:
                 return max(lo, min(int(str(form.get(key, "")).strip()), hi))
-            except ValueError:
-                raise HTTPException(400, f"{key} must be a number")
+            except ValueError as exc:
+                raise HTTPException(400, f"{key} must be a number") from exc
 
         cap = str(form.get("ai_max_action", "block"))
         style = str(form.get("warn_style", "confirm"))
@@ -1019,7 +1037,10 @@ def create_app(  # noqa: C901
         f = form.get(field)
         if f is None or isinstance(f, str):
             return b"", ""
-        return await f.read(), getattr(f, "filename", "") or ""
+        try:
+            return await f.read(), getattr(f, "filename", "") or ""
+        finally:
+            await f.close()  # the upload is spooled to a temp file; don't leave it to the GC
 
     @app.post("/rules/edm/upload")
     async def edm_upload(request: Request):
@@ -1120,6 +1141,7 @@ def create_app(  # noqa: C901
         return JSONResponse(analytics.filter_events(held_events(), profile_key(f))[:max(1, min(limit, 1000))])
 
     dashboard_ueba.register(app, runtime, require, render, check_csrf, held_events)
+    dashboard_behavioral.register(app, runtime, require, render, check_csrf)
     return app
 
 
@@ -1278,8 +1300,8 @@ def start_dashboard(runtime: DualRuntime, host: str, port: int) -> threading.Thr
     generated = ensure_admin(runtime)
     if generated:
         print(
-            f"[IAI ITC DLP] Dashboard admin password (shown once): {generated}\n"
-            "  Set DIDLP_ADMIN_PASSWORD before the first start to choose it yourself.",
+            f"[BMDLP] Dashboard admin password (shown once): {generated}\n"
+            "  Set BMDLP_ADMIN_PASSWORD before the first start to choose it yourself.",
             file=sys.stderr,
             flush=True,
         )
@@ -1291,7 +1313,7 @@ def start_dashboard(runtime: DualRuntime, host: str, port: int) -> threading.Thr
     def run():
         asyncio.run(server.serve())
 
-    thread = threading.Thread(target=run, name="didlp-dashboard", daemon=True)
+    thread = threading.Thread(target=run, name="bmdlp-dashboard", daemon=True)
     thread.start()
-    print(f"[IAI ITC DLP] Dashboard: http://{host}:{port}/", file=sys.stderr, flush=True)
+    print(f"[BMDLP] Dashboard: http://{host}:{port}/", file=sys.stderr, flush=True)
     return thread

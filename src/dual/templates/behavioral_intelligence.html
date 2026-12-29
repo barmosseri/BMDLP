@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Security intelligence | BMDLP{% endblock %}
+{% block body %}
+<div class="head"><h2>Security intelligence</h2><span class="muted">Your role: <b>{{ role }}</b></span></div>
+{% set tab = "intelligence" %}{% set show_todo = false %}{% include "_behavioral_nav.html" %}
+<p class="lede">Evasion indicators, who the organisation works with, and where documents came from. These are context signals for the risk model, not verdicts about people.</p>
+
+<div class="kpis">
+<a class="kpi{% if evasions %} hot{% endif %}" href="#evasion"><b>{{ evasions | length }}</b><span>Recent evasion signals</span><small>{{ v.low_and_slow | length }} user(s) with cumulative exposure</small></a>
+<a class="kpi" href="#graph"><b>{{ v.graph.nodes }}</b><span>Graph entities</span><small>{{ v.graph.edges }} relationships</small></a>
+<a class="kpi{% if candidates %} hot{% endif %}" href="#candidates"><b>{{ candidates | length }}</b><span>Organisations to verify</span><small>{{ v.graph.partners.get("verified", 0) + v.graph.partners.get("approved", 0) }} verified</small></a>
+<a class="kpi" href="#lineage"><b>{{ v.lineage.documents }}</b><span>Tracked documents</span><small>{{ v.lineage.transferred }} transferred externally</small></a>
+</div>
+
+<h3 id="evasion">Adversarial evasion</h3>
+<details class="help"><summary>How evasion is assessed</summary>
+<p>Low-and-slow: small transfers of sensitive records are added up per user over a rolling window, across destinations and channels, so a dataset sent in pieces is recognised. Obfuscation: encoded or high-entropy text, unusual serialisation and image indicators only add risk together with sensitive content, lineage or other context, never on their own. Prompt intent: GenAI prompts that ask to reveal, reconstruct or bypass restricted material add context; ordinary security questions do not.</p></details>
+{% if v.low_and_slow %}
+<table><tr><th>User</th><th class="num">Distinct sensitive records</th><th class="num">Transfers</th><th class="num">Destinations</th><th>Last</th></tr>
+{% for r in v.low_and_slow %}<tr><td><a href="/behavioral/incident?key={{ r.user_key | urlencode }}">{{ r.user_key }}</a></td><td class="num">{{ r.records }}</td><td class="num">{{ r.transfers }}</td><td class="num">{{ r.destinations }}</td><td>{{ r.last | when }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No cumulative exposure in the current window.</p>{% endif %}
+{% if evasions %}
+<table><tr><th>When</th><th>User</th><th>Destination</th><th>Signals</th><th>Action</th><th class="num">Risk</th></tr>
+{% for e in evasions %}<tr><td><a href="/events/{{ e.id }}">{{ e.ts | when }}</a></td><td>{{ e.user }}</td><td>{{ e.destination }}</td>
+<td>{% for k in e.kinds %}<span class="tag bad">{{ k | replace("_", " ") }}</span>{% endfor %}{% if e.intent %}<span class="tag">intent: {{ e.intent | replace("_", " ") }}</span>{% endif %}{% for i in e.obfuscation %}<span class="tag">{{ i }}</span>{% endfor %}{% for i in e.stego %}<span class="tag">{{ i }}</span>{% endfor %}{% if e.detail %}<br><small class="muted">{{ e.detail }}</small>{% endif %}</td>
+<td>{{ e.action }}</td><td class="num">{{ e.score }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+<h3 id="graph">Knowledge graph</h3>
+<details class="help"><summary>What the graph contains</summary>
+<p>Users, departments, external organisations, apps and CRM accounts, linked by allowed outbound transfers seen by the proxy and by authorised feeds (CRM, email security, collaboration, identity) posted to <span class="mono">/api/context/&lt;source&gt;</span>. Established relationships lower destination risk a little; sensitive data to a never-seen organisation raises it. Relationship credit is ignored when evasion indicators are present.</p></details>
+<form method="get" action="/behavioral/intelligence" class="row" role="search"><input name="q" value="{{ q }}" placeholder="Find a user, department, domain or app" aria-label="Search the graph"><button>Search</button></form>
+{% if hits %}
+<table><tr><th>Entity</th><th>Kind</th><th>Department</th><th>Last seen</th></tr>
+{% for h in hits %}<tr><td><a href="/behavioral/intelligence?q={{ q | urlencode }}&amp;node={{ h.id | urlencode }}#graph">{{ h.label }}</a> <small class="mono muted">{{ h.id }}</small></td><td>{{ h.kind }}</td><td>{{ h.department or "" }}</td><td>{{ h.last | when }}</td></tr>{% endfor %}
+</table>
+{% elif q %}<p class="empty">Nothing matches "{{ q }}".</p>{% endif %}
+{% if node %}
+<h4>Relationships of <span class="mono">{{ node }}</span></h4>
+{% if links %}
+<table><tr><th>From</th><th>Relation</th><th>To</th><th class="num">Count</th><th>Sources</th><th>First / last</th></tr>
+{% for l in links %}<tr><td class="mono">{{ l.from }}</td><td>{{ l.relation | replace("_", " ") }}</td><td class="mono">{{ l.to }}</td><td class="num">{{ l.n }}</td><td>{% for src in l.sources %}<span class="tag{% if src != 'traffic' %} ok{% endif %}">{{ src }}</span>{% endfor %}</td><td>{{ l.first | when }} / {{ l.last | when }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No relationships recorded.</p>{% endif %}
+{% endif %}
+
+<h3 id="candidates">Organisations to verify</h3>
+<p class="muted">External organisations many people already exchange data with, but which no authoritative source has confirmed. Trust is never learned automatically.</p>
+{% if candidates %}
+<table><tr><th>Organisation</th><th class="num">Users</th><th class="num">Transfers</th><th class="num">With sensitive data</th>{% if role in ("admin", "soc_analyst") %}<th>Propose</th>{% endif %}</tr>
+{% for c in candidates %}<tr><td>{{ c.org }}</td><td class="num">{{ c.users }}</td><td class="num">{{ c.events }}</td><td class="num">{{ c.sensitive_events }}</td>
+{% if role in ("admin", "soc_analyst") %}<td><form method="post" action="/behavioral/graph/propose" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="org" value="{{ c.org }}"><select name="kind" aria-label="Relationship kind"><option>customer</option><option>supplier</option><option>partner</option><option>affiliate</option><option>other</option></select><input name="reason" placeholder="How it was verified" aria-label="How it was verified" required><button class="quiet">Propose</button></form></td>{% endif %}</tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No unverified organisations with repeated use.</p>{% endif %}
+
+<h3 id="partners">Verified and proposed relationships</h3>
+{% if role in ("admin", "soc_analyst") %}
+<form method="post" action="/behavioral/graph/propose" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="org" placeholder="Domain, e.g. acme.com" aria-label="Domain" required><select name="kind" aria-label="Relationship kind"><option>customer</option><option>supplier</option><option>partner</option><option>affiliate</option><option>other</option></select><input name="name" placeholder="Organisation name" aria-label="Organisation name"><input name="reason" placeholder="How it was verified (contract, ticket)" aria-label="How it was verified" required><button>Propose</button></form>
+{% if cfg.graph.require_distinct_approver %}<p class="muted">A different administrator approves each proposal.</p>{% endif %}
+{% endif %}
+{% if partners %}
+<table><tr><th>Organisation</th><th>Kind</th><th>Status</th><th>Source</th><th>Detail</th>{% if role == "admin" %}<th>Decide</th>{% endif %}</tr>
+{% for p in partners %}<tr><td>{{ p.name }}{% if p.name != p.org %} <small class="mono muted">{{ p.org }}</small>{% endif %}</td><td>{{ p.kind }}</td>
+<td><span class="tag{% if p.status in ('verified', 'approved') %} ok{% elif p.status in ('proposed', 'rejected') %} bad{% endif %}">{{ p.status }}</span></td><td>{{ p.source }}</td>
+<td><small>{% if p.proposed_by %}proposed by {{ p.proposed_by }}: {{ p.reason }}{% endif %}{% if p.decided_by %}<br>{{ p.status }} by {{ p.decided_by }}{% if p.note %}: {{ p.note }}{% endif %}{% endif %}</small></td>
+{% if role == "admin" %}<td class="row-actions">
+{% if p.status == "proposed" %}<form method="post" action="/behavioral/graph/approve"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="org" value="{{ p.org }}"><button>Approve</button></form>
+<form method="post" action="/behavioral/graph/reject"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="org" value="{{ p.org }}"><input name="note" placeholder="Reason" aria-label="Reason for rejecting" required><button class="danger">Reject</button></form>
+{% else %}<form method="post" action="/behavioral/graph/revoke"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="org" value="{{ p.org }}"><input name="note" placeholder="Reason" aria-label="Reason for revoking" required><button class="quiet">Revoke</button></form>{% endif %}
+</td>{% endif %}</tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No relationships yet. Feed CRM accounts to <span class="mono">/api/context/crm</span> or propose one above.</p>{% endif %}
+
+<h3 id="lineage">Data lineage</h3>
+<details class="help"><summary>How provenance is tracked</summary>
+<p>Documents downloaded from configured origin systems (CRM, finance, HR, source control) and repository audit events posted to <span class="mono">/api/context/repository</span> start a record. Later uploads are matched by exact hash or content similarity, so a renamed or edited copy keeps its history. Only hashes and similarity signatures are stored, never document text.</p></details>
+{% if document %}
+<div class="card">
+<h4>{{ document.origin }} document <span class="mono">{{ document.id }}</span></h4>
+<p><b>Names:</b> {{ document.names | join(", ") }}{% if document.labels %} &middot; <b>Labels:</b> {{ document.labels | join(", ") }}{% endif %}{% if document.owner %} &middot; <b>Owner:</b> {{ document.owner }}{% endif %}</p>
+<table><tr><th>When</th><th>Event</th><th>User</th><th>Where</th><th>Name</th><th>Decision</th></tr>
+{% for e in document.events | reverse %}<tr><td>{{ e.ts | when }}</td><td><span class="tag{% if e.type == 'transferred' %} bad{% endif %}">{{ e.type }}</span></td><td>{{ e.user or "" }}</td><td>{{ e.destination or e.host or e.repository or "" }}</td><td>{{ e.name or "" }}</td><td>{% if e.event_id %}<a href="/events/{{ e.event_id }}">{{ e.action or "event" }}</a>{% endif %}</td></tr>{% endfor %}
+</table>
+<p><a href="/behavioral/intelligence#lineage">Back to all documents</a></p>
+</div>
+{% elif doc %}<p class="empty">Document {{ doc }} is no longer tracked.</p>{% endif %}
+{% if docs %}
+<table><tr><th>Document</th><th>Origin</th><th>Labels</th><th class="num">Events</th><th class="num">External transfers</th><th>Last activity</th></tr>
+{% for d in docs %}<tr><td><a href="/behavioral/intelligence?doc={{ d.id }}#lineage">{{ d.names | last if d.names else d.id }}</a></td><td>{{ d.origin }}</td><td>{{ d.labels | join(", ") }}</td><td class="num">{{ d.events }}</td><td class="num{% if d.transfers %} bad{% endif %}">{{ d.transfers }}</td><td>{{ d.last | when }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No documents tracked yet. Configure origin systems under <span class="mono">behavioral_ai.lineage.origins</span>.</p>{% endif %}
+{% endblock %}

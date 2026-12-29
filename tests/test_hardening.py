@@ -54,6 +54,22 @@ def test_capacity_is_configurable():
     assert AppConfig().dlp.ml_workers == 4
 
 
+def _identity_cfg(host, **identity):
+    ident = {"proxy_auth": "ldap", "portal_login": ["ldap", "oidc"], **identity}
+    return AppConfig(proxy={"host": host}, dual={"identity": ident}).dual.identity
+
+
+def test_directory_passwords_are_never_solicited_in_cleartext_on_the_lan():
+    ident = _identity_cfg("0.0.0.0")
+    assert ident.proxy_auth == "off" and ident.portal_login == ["oidc"]
+
+
+@pytest.mark.parametrize("host,extra", [("127.0.0.1", {}), ("0.0.0.0", {"allow_cleartext_credentials": True})])
+def test_password_sign_in_kept_on_loopback_or_explicit_opt_out(host, extra):
+    ident = _identity_cfg(host, **extra)
+    assert ident.proxy_auth == "ldap" and ident.portal_login == ["ldap", "oidc"]
+
+
 # --- engine lifecycle --------------------------------------------------------
 
 
@@ -193,7 +209,7 @@ async def test_health_reports_json_with_a_version(addon):
     flow = tflow.tflow()
     flow.request.method = "GET"
     flow.request.path = "/_health"
-    flow.request.host = "aidlp"
+    flow.request.host = "bmdlp"
     flow.request.content = b""
 
     await addon.request(flow)

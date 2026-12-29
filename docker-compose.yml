@@ -10,19 +10,19 @@ services:
       - "127.0.0.1:9090:9090" # Expose metrics
     environment:
       - PYTHONUNBUFFERED=1
-      - AIDLP_PROXY__PORT=8080
+      - BMDLP_PROXY__PORT=8080
       # 0.0.0.0 inside the container is required for port publishing and for
       # prometheus to reach dlp-proxy:9090; the loopback binding above is what
       # keeps that off the host's network.
-      - AIDLP_PROXY__HOST=0.0.0.0
-      - AIDLP_PROXY__METRICS_PORT=9090
-      - AIDLP_PROXY__METRICS_HOST=0.0.0.0
+      - BMDLP_PROXY__HOST=0.0.0.0
+      - BMDLP_PROXY__METRICS_PORT=9090
+      - BMDLP_PROXY__METRICS_HOST=0.0.0.0
       # Required: the proxy refuses to relay on a non-loopback bind without
       # it. No default on purpose -- a shipped one would be a known credential.
-      - AIDLP_PROXY__AUTH_TOKEN=${AIDLP_PROXY_AUTH_TOKEN:?set AIDLP_PROXY_AUTH_TOKEN (e.g. in .env) to a secret of your own}
-      - AIDLP_DLP__ML_ENABLED=true
-      - AIDLP_DLP__NLP_MODEL=en_core_web_sm
-      - AIDLP_DLP__SECRETS_PROVIDER__TYPE=file
+      - BMDLP_PROXY__AUTH_TOKEN=${BMDLP_PROXY_AUTH_TOKEN:?set BMDLP_PROXY_AUTH_TOKEN (e.g. in .env) to a secret of your own}
+      - BMDLP_DLP__ML_ENABLED=true
+      - BMDLP_DLP__NLP_MODEL=en_core_web_sm
+      - BMDLP_DLP__SECRETS_PROVIDER__TYPE=file
     volumes:
       # Without these the image ships no terms.txt, and the file provider
       # quietly creates one holding three placeholder words -- so the quick

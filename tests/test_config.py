@@ -17,7 +17,7 @@ def test_environment_beats_yaml(tmp_path, monkeypatch):
     other source in pydantic-settings, so config.yaml silently won.
     """
     path = _write(tmp_path, {"dlp": {"replacement_token": "[YAML]"}})
-    monkeypatch.setenv("AIDLP_DLP__REPLACEMENT_TOKEN", "[ENV]")
+    monkeypatch.setenv("BMDLP_DLP__REPLACEMENT_TOKEN", "[ENV]")
 
     assert load_config(path).dlp.replacement_token == "[ENV]"
 
@@ -25,25 +25,25 @@ def test_environment_beats_yaml(tmp_path, monkeypatch):
 def test_environment_cannot_be_overridden_into_insecure_tls(tmp_path, monkeypatch):
     """A stale config.yaml must not undo a hardened environment.
 
-    An operator setting AIDLP_PROXY__UPSTREAM_INSECURE=false is asking for
+    An operator setting BMDLP_PROXY__UPSTREAM_INSECURE=false is asking for
     upstream certificate verification. A leftover `upstream_insecure: true`
     used to win that argument silently.
     """
     path = _write(tmp_path, {"proxy": {"upstream_insecure": True}})
-    monkeypatch.setenv("AIDLP_PROXY__UPSTREAM_INSECURE", "false")
+    monkeypatch.setenv("BMDLP_PROXY__UPSTREAM_INSECURE", "false")
 
     assert load_config(path).proxy.upstream_insecure is False
 
 
 def test_environment_cannot_be_overridden_into_disabled_ml(tmp_path, monkeypatch):
     path = _write(tmp_path, {"dlp": {"ml_enabled": False}})
-    monkeypatch.setenv("AIDLP_DLP__ML_ENABLED", "true")
+    monkeypatch.setenv("BMDLP_DLP__ML_ENABLED", "true")
 
     assert load_config(path).dlp.ml_enabled is True
 
 
 def test_yaml_beats_defaults(tmp_path, monkeypatch):
-    monkeypatch.delenv("AIDLP_PROXY__METRICS_PORT", raising=False)
+    monkeypatch.delenv("BMDLP_PROXY__METRICS_PORT", raising=False)
     path = _write(tmp_path, {"proxy": {"metrics_port": 7777}})
 
     assert load_config(path).proxy.metrics_port == 7777
@@ -55,7 +55,7 @@ def test_sources_merge_per_key(tmp_path, monkeypatch):
         tmp_path,
         {"dlp": {"replacement_token": "[YAML]", "ml_threshold": 0.9}},
     )
-    monkeypatch.setenv("AIDLP_DLP__REPLACEMENT_TOKEN", "[ENV]")
+    monkeypatch.setenv("BMDLP_DLP__REPLACEMENT_TOKEN", "[ENV]")
 
     config = load_config(path)
     assert config.dlp.replacement_token == "[ENV]"
@@ -98,18 +98,32 @@ def test_find_env_shadowed_keys_reports_nested_conflicts():
         "dlp": {"secrets_provider": {"type": "file"}},
     }
     environ = {
-        "AIDLP_PROXY__UPSTREAM_INSECURE": "false",
-        "AIDLP_DLP__SECRETS_PROVIDER__TYPE": "vault",
+        "BMDLP_PROXY__UPSTREAM_INSECURE": "false",
+        "BMDLP_DLP__SECRETS_PROVIDER__TYPE": "vault",
     }
 
     shadowed = find_env_shadowed_keys(raw, environ)
 
     assert shadowed == [
-        "dlp.secrets_provider.type (overridden by AIDLP_DLP__SECRETS_PROVIDER__TYPE)",
-        "proxy.upstream_insecure (overridden by AIDLP_PROXY__UPSTREAM_INSECURE)",
+        "dlp.secrets_provider.type (overridden by BMDLP_DLP__SECRETS_PROVIDER__TYPE)",
+        "proxy.upstream_insecure (overridden by BMDLP_PROXY__UPSTREAM_INSECURE)",
     ]
 
 
 def test_find_env_shadowed_keys_silent_without_conflicts():
     raw = {"proxy": {"port": 8080}}
-    assert find_env_shadowed_keys(raw, {"AIDLP_DLP__ML_ENABLED": "true"}) == []
+    assert find_env_shadowed_keys(raw, {"BMDLP_DLP__ML_ENABLED": "true"}) == []
+
+
+def test_pre_rename_environment_names_still_apply():
+    import os
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BMDLP", "AIDLP", "DIDLP"))}
+    code = "from src.config import config; import os; print(config.proxy.port, os.environ.get('BMDLP_WATCH_SOURCES'))"
+
+    def run(extra):
+        return subprocess.run([sys.executable, "-c", code], env={**env, **extra},
+                              capture_output=True, text=True, check=True).stdout.split()
+    assert run({"AIDLP_PROXY__PORT": "18123", "DIDLP_WATCH_SOURCES": "0"}) == ["18123", "0"]
+    assert run({"AIDLP_PROXY__PORT": "18123", "BMDLP_PROXY__PORT": "18124"})[0] == "18124"

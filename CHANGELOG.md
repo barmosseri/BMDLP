@@ -4,7 +4,48 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **The platform is renamed from AIDLP (and IAI ITC DLP) to BMDLP.**
+  - Package and CLI: `bmdlp`.
+  - Environment variables: `BMDLP_*`, which replace `AIDLP_*` and `DIDLP_*`.
+  - Headers: `X-BMDLP-Redacted-Header`, `X-BMDLP-Signature` and `X-BMDLP-Timestamp`, plus the `X-BMDLP` mail header.
+  - Health host: `bmdlp.health`.
+  - SIEM source and index: `bmdlp` and `logs-bmdlp-default`.
+  - Dashboard cookie: `bmdlp_session`. Everyone signs in once more after upgrading.
+  - Compatibility:
+    - Variables still set under the old `AIDLP_*` / `DIDLP_*` names apply when the `BMDLP_*` name is unset, and `bmdlp start` warns about them.
+    - `setup-network.bat` moves its own machine-wide variables over.
+    - Context-API senders may keep signing with `X-AIDLP-Signature` / `X-AIDLP-Timestamp`.
+  - SIEM searches, dashboards or index templates that match on `iai_itc_dlp` or `iai-itc-dlp` need updating.
+
 ### Added
+- **Security intelligence** (`dual.intelligence`, dashboard **Intelligence**, **Micro-actions** and **Predictive**). See
+  [docs/concepts/security-intelligence.md](docs/concepts/security-intelligence.md).
+  - Adversarial evasion detection: low-and-slow aggregation, entropy and obfuscation, steganography indicators,
+    GenAI prompt intent.
+  - Organisational knowledge graph with collaboration mapping and approval-gated partner verification.
+  - Data lineage and provenance across renames, edits and format changes.
+  - Autonomous micro-actions: dynamic redaction, watermarking and trace, restricted sessions and browser
+    isolation, with rate limits, a circuit breaker and human approval for high-impact actions.
+  - Predictive forecasts, what-if policy simulation and comparison, and shadow policies.
+- **Behavioral AI** (`dual.behavioral_ai`, dashboard **Behavioral AI**). See
+  [docs/concepts/behavioral-ai.md](docs/concepts/behavioral-ai.md).
+  - **Context ingestion.** HR, IAM and EDR events (Workday, SAP, Entra, Okta, Defender, CrowdStrike, SentinelOne or
+    a generic format) arrive through an authenticated API, with validation and replay protection.
+    - Lifecycle events add bounded, expiring, revocable risk adjustments.
+    - EDR file preparation followed by an external transfer is scored as one correlated sequence.
+  - **Peer groups.** Users are compared with their department and job function.
+  - **Tenant-aware CASB.** Corporate, personal and external accounts are distinguished, with per-activity rules and
+    optional tenant restriction headers.
+  - **Explainable risk.** A risk-adaptive model with a monitor → coach → enforce rollout. It needs a behavioural
+    gate and multiple indicators before it blocks.
+  - **Justification analysis.** Insufficient justifications go to SOC review instead of releasing a warning.
+  - **AI Security Copilot.** Incidents separate facts, conclusions and hypotheses, with event references. LLM
+    narratives are validated before they are shown.
+  - **Policy tuning proposals.** Proposals need approval and can be revoked.
+  - **Shadow data discovery.** Candidate classifications need approval before they are added.
+  - **Governed model calibration.** Includes metrics, a bias check, provenance and rollback.
+  - **Access control.** Dashboard roles are auditor, SOC analyst and admin.
 - **Verified user identity.** Users can sign in to the proxy with Basic credentials, checked against local accounts or
   Active Directory/LDAP. They can also sign in on the portal with local, LDAP or OIDC single sign-on (Entra ID, Okta, ADFS,
   Keycloak). Events carry the verified whoami, user ID, email, department, job title, groups, device, session and sign-in
@@ -29,7 +70,17 @@ All notable changes to this project will be documented in this file.
   data type, engine and action.
 
 ### Security
-- **Unfinished uploads can't pass uninspected.** A chunk of a resumable upload whose end never came (an
+- **Every compressed member is read.** gzip, bzip2 and xz files (and gzip/deflate `Content-Encoding` bodies)
+  are decompressed member by member; only the first used to be read while all of it went upstream. Bytes left
+  over after the compressed data block the file (`unscannable.corrupted`) or the request (415). A multi-member
+  gzip body is forwarded as the single member that was inspected.
+- **Zip bytes outside its entries are read.** The archive comment, extra fields and bytes between or after
+  entries are checked, for whole files and for upload chunks.
+- **A re-sent upload chunk is read from the start.** Rewriting the start of a resumable upload (offset 0 or a
+  repeated part number) used to keep the old read position, so the new content's beginning was skipped.
+- **Multipart edge cases.** A `Content-Type` with two `boundary=` parameters is refused (`invalid_multipart`),
+  and a file sent before the first or after the closing boundary is extracted like any other file.
+ A chunk of a resumable upload whose end never came (an
   open-ended or inflated `Content-Range` total, tus `Upload-Offset` with no length, an S3 part) was held back
   for later and let through unread. What has arrived so far is now read with every chunk; partial 7z, rar and
   bzip2 files, which can't be read before their end, are blocked as unscannable.
@@ -159,6 +210,18 @@ All notable changes to this project will be documented in this file.
 - Dashboard: signing in now survives a restart (e.g. the automatic restart after
   a source change), so admins are no longer sent back to the login page.
   Session ids are kept hashed in the encrypted settings; logout still revokes.
+- Prometheus metrics: `bmdlp start` never opened the metrics port, so the bundled
+  Prometheus/Grafana stack collected nothing. The single process (or, with
+  several workers, the coordinator) now serves `bmdlp_*` decision metrics
+  aggregated across workers on `proxy.metrics_port`. Legacy request counters that
+  the dual pipeline never updated are no longer exported there.
+- `bmdlp stats` exits with code 1 when neither the dashboard nor the metrics port
+  answers, and reads the new `bmdlp_*` metrics.
+- `poetry.lock` was missing seven runtime dependencies, so `poetry export` (and
+  the Docker build) failed. `rapidocr-onnxruntime` is limited to Python < 3.13,
+  the versions it publishes wheels for.
+- Dashboard uploads (EDM datasets, fingerprints) are closed after reading
+  instead of being left to the garbage collector.
 
 ## [4.0.3] - 2026-10-31
 

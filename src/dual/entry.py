@@ -1,11 +1,12 @@
-"""mitmdump entry point for IAI ITC DLP.
+"""mitmdump entry point for BMDLP.
 
-    mitmdump -s src/dual/entry.py      (or: aidlp start)
+    mitmdump -s src/dual/entry.py      (or: bmdlp start)
 
 Single process (proxy.workers = 1): the proxy, both engines, and the
-dashboard on its own thread. No database, no Prometheus server, no Redis.
+dashboard and the Prometheus exporter on their own threads. No database,
+no Redis.
 
-Proxy worker (started by the cluster coordinator, DIDLP_CLUSTER_ADDR set):
+Proxy worker (started by the cluster coordinator, BMDLP_CLUSTER_ADDR set):
 the proxy and the engines only; shared state, the dashboard, the PAC
 server and the mail / at-rest channels run in the coordinator.
 """
@@ -23,7 +24,7 @@ RESTART_EXIT_CODE = sourcewatch.RESTART_EXIT_CODE
 
 
 def _restart(runtime, what: str = "Code") -> None:
-    print(f"[IAI ITC DLP] {what} changed while running. Restarting the proxy...", flush=True)
+    print(f"[BMDLP] {what} changed while running. Restarting the proxy...", flush=True)
     sourcewatch.save_state(runtime)
     rpc = getattr(runtime, "rpc", None)
     if rpc is not None:
@@ -33,7 +34,7 @@ def _restart(runtime, what: str = "Code") -> None:
 
 # mitmproxy re-runs this script when it changes but keeps every imported
 # module: restart the whole process instead (see sourcewatch).
-_previous = getattr(sys, "_didlp_runtime", None)
+_previous = getattr(sys, "_bmdlp_runtime", None)
 if _previous is not None:
     _restart(_previous)
 
@@ -44,7 +45,7 @@ from src.dual.addon import DualDLPAddon  # noqa: E402
 from src.dual.channels import Channels  # noqa: E402
 from src.dual.runtime import DualRuntime  # noqa: E402
 
-WORKER = bool(os.environ.get("DIDLP_CLUSTER_ADDR"))
+WORKER = bool(os.environ.get("BMDLP_CLUSTER_ADDR"))
 
 
 def build() -> DualDLPAddon:
@@ -53,20 +54,23 @@ def build() -> DualDLPAddon:
         from src.dual.cluster.worker import WorkerRuntime
 
         runtime = WorkerRuntime(config.dual, engine)
-        sys._didlp_runtime = runtime
+        sys._bmdlp_runtime = runtime
         return DualDLPAddon(engine, runtime)
     runtime = DualRuntime(config.dual, engine)
-    sys._didlp_runtime = runtime
+    sys._bmdlp_runtime = runtime
     runtime.siem.install_log_handler()  # forward warnings/errors to the SIEM when enabled
     runtime.siem.audit("system_start", src="localhost", mode=runtime.mode)
     if config.dual.dashboard_enabled:
         from src.dual.dashboard import start_dashboard
 
         start_dashboard(runtime, config.dual.dashboard_host, config.dual.dashboard_port)
+    from src.dual.metrics import start_metrics
+
+    start_metrics(runtime)
     if sourcewatch.enabled():
         sourcewatch.watch(lambda: _restart(runtime, "Source code"))
     return DualDLPAddon(engine, runtime)
 
 
 _addon = build()
-addons = [_addon] if WORKER else [_addon, Channels(sys._didlp_runtime, config.dual)]
+addons = [_addon] if WORKER else [_addon, Channels(sys._bmdlp_runtime, config.dual)]

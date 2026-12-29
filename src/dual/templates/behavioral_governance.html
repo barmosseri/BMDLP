@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Behavioral AI governance | BMDLP{% endblock %}
+{% macro pct(x) %}{{ (x * 100) | round(0) | int }}%{% endmacro %}
+{% macro status(s) %}<span class="tag{% if s in ('approved', 'active') %} ok{% elif s in ('proposed', 'candidate', 'pending_second_approval') %} bad{% endif %}">{{ s | replace("_", " ") }}</span>{% endmacro %}
+{% block body %}
+<div class="head"><h2>Behavioral AI governance</h2><span class="muted">Your role: <b>{{ role }}</b></span></div>
+{% set tab = "governance" %}{% set show_todo = false %}{% include "_behavioral_nav.html" %}
+<p class="lede">AI recommendations wait here for human approval. Nothing on this page changes enforcement on its own.</p>
+
+<div class="kpis">
+<a class="kpi{% if att.tuning %} hot{% endif %}" href="#tuning"><b>{{ att.tuning }}</b><span>Tuning proposals waiting</span><small>{{ proposals | length }} in total</small></a>
+<a class="kpi{% if att.discovery %} hot{% endif %}" href="#discovery"><b>{{ att.discovery }}</b><span>Discoveries to validate</span><small>{{ insights | length }} in total</small></a>
+<a class="kpi{% if att.models %} hot{% endif %}" href="#models"><b>{{ att.models }}</b><span>Candidate models</span><small>{{ labels.total }} / {{ cfg.models.min_labels }} labels for calibration</small></a>
+</div>
+
+<h3 id="tuning">Policy tuning recommendations</h3>
+<details class="help"><summary>Where these come from</summary>
+<p>Built from alerts, SOC outcomes and sufficient user justifications. Each recommendation is narrowly scoped to one rule, department, app and activity. Exceptions expire, and they never relax critical or exact-match findings.{% if cfg.tuning.require_distinct_approver %} Two different administrators must approve.{% endif %}</p></details>
+{% if role in ("admin", "soc_analyst") %}
+<form method="post" action="/behavioral/tuning/refresh"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet">Analyse recent alerts now</button></form>
+{% endif %}
+{% if proposals %}
+{% for p in proposals %}
+<div class="card{% if p.status in ('proposed', 'pending_second_approval') %} hot{% endif %}">
+<h4>{{ status(p.status) }} {{ p.title }}</h4>
+<p><b>{{ pct(p.confidence) }}</b> confidence <span class="muted">(lower bound of the 95% Wilson interval)</span> &middot; affects {{ p.affected_groups | join(", ") }}, {{ p.stats.users }} user(s)</p>
+<p><b>Expected benefit:</b> {{ p.expected_benefits }}</p>
+<p><b>Security implications:</b> {{ p.security_implications }}</p>
+<details class="help"><summary>Evidence</summary>
+<p>{{ p.stats.alerts }} alerts, {{ p.stats.labelled }} labelled: {{ p.stats.benign }} benign ({{ p.stats.soc_benign }} by SOC, {{ p.stats.user_benign }} by users), {{ p.stats.real }} real. Actions: {% for a, n in p.stats.actions.items() %}{{ a }} {{ n }}{% if not loop.last %}, {% endif %}{% endfor %}.</p></details>
+{% if p.approvals %}<p class="muted">Approved by {% for a in p.approvals %}{{ a.by }} ({{ a.at | when }}){% if not loop.last %}, {% endif %}{% endfor %}{% if p.expires %}; expires {{ p.expires | when }}{% endif %}</p>{% endif %}
+{% if p.closed_by %}<p class="muted">{{ p.status | replace("_", " ") | capitalize }} by {{ p.closed_by }}: {{ p.closed_reason }}</p>{% endif %}
+{% if role == "admin" %}
+{% if p.status in ("proposed", "pending_second_approval") %}
+<form method="post" action="/behavioral/tuning/{{ p.id }}/approve" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Validation note (optional)" aria-label="Validation note"><button>Approve</button></form>
+<form method="post" action="/behavioral/tuning/{{ p.id }}/reject" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Reason for rejecting" aria-label="Reason for rejecting" required><button class="danger">Reject</button></form>
+{% elif p.status == "approved" %}
+<form method="post" action="/behavioral/tuning/{{ p.id }}/revoke" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Reason for revoking" aria-label="Reason for revoking" required><button class="danger">Revoke</button></form>
+{% endif %}
+{% endif %}
+</div>
+{% endfor %}
+{% else %}<p class="empty">No recommendations yet. They need at least {{ cfg.tuning.min_events }} alerts with labelled outcomes in one scope.</p>{% endif %}
+
+<h3 id="discovery">Shadow data discovery</h3>
+<details class="help"><summary>What counts as a discovery</summary>
+<p>Terms and document collections that keep appearing in outbound content but are not covered by any classification yet. Each insight needs at least {{ cfg.discovery.min_users }} users and {{ cfg.discovery.min_occurrences }} occurrences. Only hashed fingerprints and the candidate term are stored, never the document text. A person must validate each insight before it becomes a classification.</p></details>
+{% if insights %}
+{% for i in insights %}
+<div class="card{% if i.status == 'proposed' %} hot{% endif %}">
+<h4>{{ status(i.status) }} {{ i.category | replace("_", " ") }}</h4>
+<p><b class="mono">{{ i.term }}</b> &middot; seen {{ i.occurrences }} times by {{ i.users }} user(s) &middot; {{ pct(i.confidence) }} confidence &middot; {{ pct(i.marked_share) }} marked confidential</p>
+<p><b>Exposure:</b> {{ i.exposure }} <span class="muted">{{ i.exposure_detail }}</span></p>
+<p><b>Destinations:</b> {% for d, n in i.destinations %}{{ d }} ({{ n }}){% if not loop.last %}, {% endif %}{% endfor %}</p>
+<p><b>Proposal:</b> {{ i.proposal.description }}</p>
+{% if i.sample_events %}<p class="muted">Sample events: {% for ev in i.sample_events %}<a href="/events/{{ ev }}" class="mono">{{ ev }}</a> {% endfor %}</p>{% endif %}
+{% if role == "admin" and i.status == "proposed" %}<div class="actions">{% for st, name, cls in [("approved", "Approve", ""), ("rejected", "Reject", "danger"), ("ignored", "Ignore", "quiet")] %}<form method="post" action="/behavioral/discovery/{{ i.id }}/{{ st }}" class="inline"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="note" value=""><button{% if cls %} class="{{ cls }}"{% endif %}>{{ name }}</button></form>{% endfor %}</div>{% endif %}
+</div>
+{% endfor %}
+{% else %}<p class="empty">Nothing new discovered yet.</p>{% endif %}
+
+<h3 id="models">Risk model versions</h3>
+<p class="hint">{{ labels.total }} labelled SOC outcome(s) so far ({{ labels.positive }} positive, {{ labels.negative }} negative, {{ labels.inconclusive }} inconclusive). Calibration needs {{ cfg.models.min_labels }}. Label outcomes on the <a href="/behavioral/incidents">Incidents</a> tab.</p>
+<details class="help"><summary>How calibration is kept safe</summary>
+<p>Weights and the block threshold are re-fitted only from labelled SOC outcomes. Each weight can move by at most a factor of {{ cfg.models.max_step }} per version. Candidates are compared with the active model and checked for uneven false-positive rates across departments. Activation needs approval{% if cfg.models.require_distinct_approver %} from two administrators{% endif %}, and you can roll back to any retired version.</p></details>
+{% if role == "admin" %}<form method="post" action="/behavioral/models/calibrate"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet"{% if labels.total < cfg.models.min_labels %} title="Needs {{ cfg.models.min_labels }} labelled outcomes"{% endif %}>Calibrate a candidate from labelled outcomes</button></form>{% endif %}
+<div class="scroll"><table><tr><th>Version</th><th>Status</th><th>Weights</th><th>Thresholds</th><th>Evaluation</th><th>Bias check</th><th>Provenance</th>{% if role == "admin" %}<th></th>{% endif %}</tr>
+{% for v in versions %}<tr><td><b>v{{ v.version }}</b></td><td>{{ status(v.status) }}{% if v.recommendation %}<br><span class="muted">recommended: {{ v.recommendation }}</span>{% endif %}</td>
+<td class="nowrap">{% for k, w in v.params.weights.items() %}{{ k | replace("_", " ") }} {{ w }}<br>{% endfor %}</td>
+<td class="nowrap">{% for k, t in v.params.thresholds.items() %}{{ k | replace("_", " ") }} {{ t }}<br>{% endfor %}</td>
+<td>{% if v.metrics %}{{ v.metrics.evaluated_on }}<br>current F1 {{ v.metrics.current.f1 }} (P {{ v.metrics.current.precision }}, R {{ v.metrics.current.recall }})<br>candidate F1 {{ v.metrics.candidate.f1 }} (P {{ v.metrics.candidate.precision }}, R {{ v.metrics.candidate.recall }}){% else %}-{% endif %}</td>
+<td>{% if v.bias_check %}{% if v.bias_check.flagged %}<span class="bad">Flagged</span>{% else %}<span class="ok">OK</span>{% endif %} (ratio {{ v.bias_check.ratio }}){% else %}-{% endif %}</td>
+<td>{% for k, x in v.provenance.items() %}{{ k | replace("_", " ") }}: {{ x | when if k in ("from", "to") else x }}<br>{% endfor %}{% if v.approvals %}approved by {% for a in v.approvals %}{{ a.by }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}</td>
+{% if role == "admin" %}<td class="row-actions">{% if v.status in ("candidate", "pending_second_approval", "retired") %}
+<form method="post" action="/behavioral/models/{{ v.version }}/activate"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Note" aria-label="Note"><button>{{ "Roll back to this version" if v.status == "retired" else "Approve activation" }}</button></form>{% endif %}
+{% if v.status in ("candidate", "pending_second_approval") %}<form method="post" action="/behavioral/models/{{ v.version }}/reject"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Reason" aria-label="Reason"><button class="danger">Reject</button></form>{% endif %}</td>{% endif %}</tr>{% endfor %}
+</table></div>
+{% endblock %}

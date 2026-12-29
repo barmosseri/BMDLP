@@ -1,6 +1,6 @@
 # Metrics Reference
 
-IAI ITC DLP exposes Prometheus metrics at `/metrics` (port 9090 by default).
+BMDLP exposes Prometheus metrics at `/metrics` (port 9090 by default).
 
 ## Core Metrics
 

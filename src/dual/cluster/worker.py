@@ -26,10 +26,10 @@ from src.dual.store import SecureFile, SettingsStore
 
 logger = logging.getLogger("dual_dlp")
 
-ENV_ADDR = "DIDLP_CLUSTER_ADDR"
-ENV_KEY = "DIDLP_CLUSTER_KEY"
-ENV_INDEX = "DIDLP_WORKER_INDEX"
-ENV_PAC_BASE = "DIDLP_PAC_BASE"
+ENV_ADDR = "BMDLP_CLUSTER_ADDR"
+ENV_KEY = "BMDLP_CLUSTER_KEY"
+ENV_INDEX = "BMDLP_WORKER_INDEX"
+ENV_PAC_BASE = "BMDLP_PAC_BASE"
 
 # Files the coordinator writes that change what a worker detects.
 DETECTION_FILES = ("edm.enc", "fingerprints.enc", "sync.enc", "learning.enc")
@@ -176,6 +176,7 @@ class WorkerRuntime(DualRuntime):
         self.siem = Remote(rpc, "siem", casts=("audit", "decision"))
         self.behavior = Remote(rpc, "behavior", casts=("observe",))
         self.ueba = Remote(rpc, "ueba")
+        self.behavioral = Remote(rpc, "behavioral", casts=("observe_content",))
         self.notices = Remote(rpc, "notices")
         self.learning = WorkerLearning(self.settings.file("learning.enc"), rpc)
         self.identity_resolver = RemoteIdentityResolver(dual_config.identity, rpc)
@@ -245,4 +246,4 @@ class WorkerRuntime(DualRuntime):
                     logger.error("worker %d: coordinator unreachable; exiting", self.index)
                     os._exit(3)
             except Exception:
-                pass
+                logger.debug("worker %d: heartbeat failed", self.index, exc_info=True)

@@ -60,7 +60,7 @@ LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 SECRET_FIELDS = ("auth_header", "token", "client_secret", "webhook_secret", "collector_url")
 DATADOG_SITES = ("datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "datadoghq.eu",
                  "ap1.datadoghq.com", "ap2.datadoghq.com", "ddog-gov.com")
-SOURCE_NAME = "iai-itc-dlp"
+SOURCE_NAME = "bmdlp"
 QUEUE_SIZE = 10000
 MAX_DESTINATIONS = 20
 VENDOR, PRODUCT, VERSION = "DualIntelligence", "DLP", "1.0"
@@ -80,18 +80,18 @@ DEST_DEFAULTS = {
     "format": "cef",
     # platform specific
     "auth_header": "",
-    "token": "",
+    "token": "",  # nosec B105 - not a credential
     "index": "",
     "sourcetype": "",
     "tenant_id": "",
     "client_id": "",
-    "client_secret": "",
+    "client_secret": "",  # nosec B105 - not a credential
     "dcr_id": "",
     "stream": "",
     "site": "datadoghq.com",
     "tags": "",
     "category": "",
-    "webhook_secret": "",
+    "webhook_secret": "",  # nosec B105 - not a credential
     "collector_url": "",
     # what to send
     "decision_actions": list(DECISION_ACTIONS),
@@ -182,11 +182,11 @@ PLATFORMS: dict[str, Platform] = {p.key: p for p in (
     ),
     Platform(
         "elastic", "Elastic / OpenSearch", "Bulk API (ECS fields)", ("http",), ("json",),
-        {"transport": "http", "format": "json", "index": "logs-iai_itc_dlp-default"},
+        {"transport": "http", "format": "json", "index": "logs-bmdlp-default"},
         (Field("url", "Elasticsearch / OpenSearch URL", placeholder="https://elastic.company.local:9200", required=True),
          Field("token", "API key, or user:password", "secret",
                help="An encoded API key is sent as ApiKey; anything with a colon is sent as basic auth."),
-         Field("index", "Index or data stream", placeholder="logs-iai_itc_dlp-default", required=True),
+         Field("index", "Index or data stream", placeholder="logs-bmdlp-default", required=True),
          _VERIFY, _CA),
         batch_max=200,
     ),
@@ -394,7 +394,7 @@ def render(fmt: str, rec: dict) -> str:
 def syslog_line(fmt: str, rec: dict, hostname: str | None = None) -> bytes:
     pri = 16 * 8 + _SYSLOG_SEV.get(rec["sev"], 5)  # facility local0
     host = hostname or HOSTNAME
-    return f"<{pri}>1 {_iso(rec['ts'])} {host} didlp - {rec['event_id']} - {render(fmt, rec)}".encode("utf-8")
+    return f"<{pri}>1 {_iso(rec['ts'])} {host} bmdlp - {rec['event_id']} - {render(fmt, rec)}".encode("utf-8")
 
 
 # ----------------------------------------------- platform-specific payloads
@@ -410,7 +410,7 @@ def ecs_doc(rec: dict) -> dict:
         "event": {"kind": "alert" if rec["event_id"] not in ("DLP_ALLOW",) and f.get("cat") == "DLP Decision"
                   else "event",
                   "category": category, "code": rec["event_id"], "severity": rec["sev"],
-                  "action": f.pop("action", f.get("level", "")), "dataset": "iai_itc_dlp"},
+                  "action": f.pop("action", f.get("level", "")), "dataset": "bmdlp"},
         "observer": {"vendor": VENDOR, "product": PRODUCT, "version": VERSION, "hostname": HOSTNAME,
                      "type": "dlp"},
     }
@@ -492,7 +492,7 @@ class Connector:
         self.platform = PLATFORMS.get(dest.get("platform", ""), PLATFORMS["generic"])
         self._sock: socket.socket | None = None
         self._http: httpx.Client | None = None
-        self._token = ""
+        self._token = ""  # nosec B105 - not a credential
         self._token_exp = 0.0
 
     def close(self) -> None:
@@ -501,7 +501,7 @@ class Connector:
                 if obj is not None:
                     obj.close()
             except Exception:
-                pass
+                logger.debug("SIEM connector close failed", exc_info=True)
         self._sock = self._http = None
 
     # ---- syslog
@@ -582,7 +582,7 @@ class Connector:
                 headers["Authorization"] = "Basic " + base64.b64encode(token.encode()).decode()
             elif token:
                 headers["Authorization"] = f"ApiKey {token}"
-            action = json.dumps({"create": {"_index": d.get("index") or "logs-iai_itc_dlp-default"}})
+            action = json.dumps({"create": {"_index": d.get("index") or "logs-bmdlp-default"}})
             body = "".join(f"{action}\n{json.dumps(ecs_doc(r))}\n" for r in recs)
             return f"{url}/_bulk", headers, body.encode()
         if key == "graylog":
@@ -706,7 +706,7 @@ class _LogHandler(logging.Handler):
             return
         try:
             self.forwarder.log_record(record)
-        except Exception:
+        except Exception:  # noqa: S110  # nosec B110 - a logging handler must not log its own failures (recursion)
             pass
 
 
@@ -856,7 +856,7 @@ class SiemForwarder:
             if lane is None:
                 lane = self._lanes[dest_id] = _Lane(dest_id)
             if lane.thread is None or not lane.thread.is_alive():
-                lane.thread = threading.Thread(target=self._run, args=(lane,), name=f"didlp-siem-{dest_id}",
+                lane.thread = threading.Thread(target=self._run, args=(lane,), name=f"bmdlp-siem-{dest_id}",
                                                daemon=True)
                 lane.thread.start()
             return lane
@@ -930,7 +930,7 @@ class SiemForwarder:
         d = self.destination(dest_id)
         if d is None:
             return False, "unknown destination"
-        rec = audit_record("siem_test", "admin", "127.0.0.1", "success", msg="IAI ITC DLP test event")
+        rec = audit_record("siem_test", "admin", "127.0.0.1", "success", msg="BMDLP test event")
         rec["event_id"] = "TEST"
         conn = self.transport_factory(d)
         try:

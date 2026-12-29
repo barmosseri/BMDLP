@@ -1,6 +1,6 @@
 # User Identity and Behaviour Analytics
 
-IAI ITC DLP works out who is behind every request and learns how each person normally works. Something unusual for that person shows up as an anomaly and adds to their risk score, which runs from 0 to 100. Both the DLP engine and the AI engine see this context.
+BMDLP works out who is behind every request and learns how each person normally works. Something unusual for that person shows up as an anomaly and adds to their risk score, which runs from 0 to 100. Both the DLP engine and the AI engine see this context.
 
 ## Verified identity
 
@@ -8,6 +8,8 @@ The proxy only trusts identities it has checked itself. There are two ways to ge
 
 1. **Proxy sign-in.** Set `identity.proxy_auth` to `local` or `ldap`. Clients get a `407` challenge and sign in with Basic credentials, which the proxy checks against the local accounts or against Active Directory/LDAP (`ldaps://` or `start_tls` is required). The identity is tied to that connection.
 2. **Portal sign-in.** Add `local`, `ldap` or `oidc` to `identity.portal_login`. Users sign in at `http://<proxy>:8082/signin`. With `oidc` that's single sign-on through Microsoft Entra ID, Okta, ADFS or Keycloak (PKCE, and the ID token signature is checked against the provider's keys). A sign-in ties the computer's IP to the user for `session_ttl_minutes`. Users can check who they are at `/whoami` and sign out at `/signout`.
+
+The proxy listener and the portal are plain HTTP, so Basic proxy sign-in and the portal password form would send directory passwords across the network unencrypted. When the proxy binds to anything other than loopback, `proxy_auth` and the `local`/`ldap` portal methods are turned off at startup with a critical log entry. Use `oidc` sign-in instead, or set `identity.allow_cleartext_credentials: true` only if the network path is already encrypted.
 
 Every event then carries the verified details: whoami (`DOMAIN\user`), username, user ID, email, domain, department, job title, groups, source IP, host name, device ID, session ID and sign-in method. `identity.event_fields` controls which of these get stored, and `max_groups` caps the group list.
 

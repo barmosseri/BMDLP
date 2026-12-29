@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import re
 import secrets
 import threading
@@ -40,6 +41,7 @@ from collections import Counter, defaultdict
 
 from src.dual.models import Category, Finding, Segment, Severity
 
+logger = logging.getLogger("dual_dlp")
 MAX_FEEDBACK = 5000
 MAX_EXAMPLES = 500
 SCOPES = ("destination", "client", "global")
@@ -160,7 +162,7 @@ class LearningStore:
             try:
                 listener(case, case.get("label"))
             except Exception:  # a listener must never lose the analyst's label
-                pass
+                logger.warning("Label listener failed", exc_info=True)
 
     def false_positive_context(self, n: int = 5) -> str:
         """Negative examples for Engine B: what analysts marked as not

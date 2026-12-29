@@ -2,7 +2,7 @@
 layout: home
 
 hero:
-  name: "IAI ITC DLP"
+  name: "BMDLP"
   text: "Secure Gateway for LLMs"
   tagline: "Stop data leaks with hybrid static + ML redaction and Vault integration"
   actions:

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import bz2
 import json
 import lzma
 import re
@@ -1128,8 +1127,8 @@ class _PartialReader:
         limit = max(self.budget, 0) + 1
         try:
             out, ended = deep_inspect.decompress_members(kind, data, limit)
-        except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError):
-            raise _Opaque(kind)
+        except (zlib.error, OSError, EOFError, lzma.LZMAError, ValueError) as exc:
+            raise _Opaque(kind) from exc
         if kind == "bzip2" and not ended and len(out) < limit:
             # bzip2 decodes whole blocks (up to 900 KB): the end of a
             # partial stream cannot be read yet.
@@ -1164,8 +1163,8 @@ class _PartialReader:
                 inflater = zlib.decompressobj(-15)
                 try:
                     member = inflater.decompress(data[start:], max(self.budget, 0) + 1)
-                except zlib.error:
-                    raise _Opaque("zip")
+                except zlib.error as exc:
+                    raise _Opaque("zip") from exc
                 end = len(data) - len(inflater.unused_data) if inflater.eof else None
             else:
                 raise _Opaque("zip")

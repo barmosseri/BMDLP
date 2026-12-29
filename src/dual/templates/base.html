@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}IAI ITC DLP{% endblock %}</title>
+<title>{% block title %}BMDLP{% endblock %}</title>
 {% block head %}{% endblock %}
 {% if session %}<script src="/live.js" defer></script>{% endif %}
 <style>
@@ -185,7 +185,61 @@ form.inline{display:inline}
 .card h4{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--graphite);margin:0 0 var(--s2)}
 td.z{font-weight:700;color:var(--red)}
 
+/* ease of use: inline forms, tabs, to-do strip, stepper, collapsible help */
+form.row{display:flex;flex-wrap:wrap;gap:var(--s2);align-items:center;margin:var(--s2) 0}
+form.row input[type=text],form.row input:not([type]),form.row select{display:inline-block;width:auto;margin:0}
+form.row input:not([type=hidden]){flex:1 1 14rem;max-width:28rem}
+form.row select{flex:0 0 auto}
+input:not([type]){font:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--graphite);border-radius:0;padding:var(--s1) var(--s2)}
+.tabs{display:flex;flex-wrap:wrap;border-bottom:2px solid var(--ink);margin:0 0 var(--s4)}
+.tabs a{padding:var(--s2) var(--s4);text-decoration:none;font-weight:700;border:2px solid transparent;border-bottom:0;margin-bottom:-2px}
+.tabs a.on{border-color:var(--ink);background:var(--paper);box-shadow:0 2px 0 var(--paper)}
+.tabs a:not(.on){color:var(--graphite)}
+.tabs a:not(.on):hover{color:var(--ink)}
+.badge{font-style:normal;display:inline-block;min-width:1.4rem;text-align:center;font-size:.75rem;line-height:1.5;padding:0 var(--s1);background:var(--ink);color:var(--paper);margin-left:var(--s1);vertical-align:1px}
+.badge.hot{background:var(--red)}
+.rail nav a .badge{background:var(--hl);color:var(--ink)}
+.rail nav a.on .badge{background:var(--ink);color:var(--paper)}
+.todo{border:1px solid var(--rule);border-left:6px solid var(--hl);padding:var(--s3) var(--s4);margin:0 0 var(--s4)}
+.todo h4{font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--graphite);margin:0 0 var(--s2)}
+.todo ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4)}
+.todo a{text-decoration:none;border-bottom:1px solid var(--ink)}
+.todo a b{font-size:1.15rem}
+.todo a.hot b{color:var(--red)}
+.ok-line{margin:0;color:var(--green);font-weight:700}
+.steps{display:flex;list-style:none;padding:0;margin:var(--s3) 0;counter-reset:step;max-width:60rem}
+.steps li{flex:1;padding:var(--s2) var(--s3);border:1px solid var(--rule);border-top:4px solid var(--rule);counter-increment:step;color:var(--graphite)}
+.steps li+li{border-left:0}
+.steps li b{display:block;color:var(--ink)}
+.steps li b::before{content:counter(step) ". "}
+.steps li small{display:block;font-size:.8rem}
+.steps li.done{border-top-color:var(--green)}
+.steps li.now{border-top-color:var(--ink);background:var(--hl);color:var(--ink)}
+details.help{margin:var(--s2) 0 var(--s3);max-width:78ch;color:var(--graphite)}
+details.help summary{cursor:pointer;font-size:.9rem;color:var(--ink);width:max-content;max-width:100%}
+details.help summary:hover{background:var(--hl)}
+details.help[open] summary{margin-bottom:var(--s2)}
+details.more{margin:0 0 var(--s3)}
+details.more>summary{cursor:pointer;font-weight:700;padding:var(--s1) 0}
+details.more>summary:hover{background:var(--hl)}
+.kpi b.word{font-size:1.5rem;line-height:1.3;min-height:3.1rem;text-transform:capitalize;overflow-wrap:anywhere}
+.prose{max-width:78ch;border-left:4px solid var(--ink);padding:var(--s1) var(--s4);margin:var(--s3) 0}
+.prose p{margin:0 0 var(--s2)}
+.callout{border:1px solid var(--ink);padding:var(--s3) var(--s4);margin:var(--s3) 0 var(--s4);background:var(--wash)}
+.callout h4{margin:0 0 var(--s2)}
+.callout p{margin:0 0 var(--s2)}
+.radios{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s4);margin:var(--s2) 0}
+.radios label{margin:0;display:inline-flex;align-items:center}
+.filters .more-filters{flex-basis:100%;margin:0}
+.filters .more-filters>summary{cursor:pointer;font-size:.85rem;color:var(--ink)}
+.filters .more-filters[open]>summary{margin-bottom:var(--s2)}
+.filters .more-filters>div{display:flex;flex-wrap:wrap;gap:var(--s2) var(--s3);align-items:end}
+.head + .lede{margin-top:0}
+.skip{font-size:.9rem;margin:0 0 var(--s3)}
+
 @media (max-width:900px){
+  .steps{flex-direction:column}
+  .steps li+li{border-left:1px solid var(--rule);border-top-width:4px}
   .frame{grid-template-columns:1fr;grid-template-rows:auto 1fr}
   .rail{position:static;height:auto}
   .rail nav{flex-direction:row;flex-wrap:wrap}
@@ -205,11 +259,11 @@ td.z{font-weight:700;color:var(--red)}
 {% set here = request.url.path %}
 <div class="frame">
 <aside class="rail">
-<div class="brand">IAI ITC DLP<span>Data loss prevention</span></div>
+<div class="brand">BMDLP<span>Data loss prevention</span></div>
 <nav>
 {% for href, label in [("/", "Overview"), ("/events", "Events"), ("/users", "Users"), ("/cases", "Review cases"), ("/rules", "DLP patterns"), ("/alerts", "Alerts"), ("/siem", "SIEM"), ("/intelligence", "AI & Learning"), ("/settings", "Settings")] %}
-<a href="{{ href }}" {% if (href == "/" and here == "/") or (href != "/" and here.startswith(href) and not (href == "/users" and here.startswith("/users/intel"))) %}class="on"{% endif %}>{{ label }}</a>
-{% if href == "/users" %}<a href="/users/intel" class="sub{% if here.startswith('/users/intel') %} on{% endif %}">User intelligence</a>{% endif %}{% endfor %}
+<a href="{{ href }}" {% if (href == "/" and here == "/") or (href != "/" and here.startswith(href) and not (href == "/users" and here.startswith("/users/intel"))) %}class="on"{% endif %}>{{ label }}{% if badges and badges.get(href) %} <i class="badge" title="{{ badges[href] }} open">{{ badges[href] }}</i>{% endif %}</a>
+{% if href == "/users" %}<a href="/users/intel" class="sub{% if here.startswith('/users/intel') %} on{% endif %}">User intelligence</a><a href="/behavioral" class="sub{% if here.startswith('/behavioral') %} on{% endif %}">Behavioral AI{% if badges and badges.get("/behavioral") %} <i class="badge" title="{{ badges['/behavioral'] }} items need attention">{{ badges["/behavioral"] }}</i>{% endif %}</a>{% endif %}{% endfor %}
 </nav>
 <div class="foot">Mode <b>{{ mode }}</b>
 {% if monitor %}<span class="mon">MONITOR ONLY</span>{% endif %}

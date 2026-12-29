@@ -1,6 +1,6 @@
 # Architecture
 
-IAI ITC DLP is a high-performance, asynchronous gateway between your users (or applications) and external LLM providers.
+BMDLP is a high-performance, asynchronous gateway between your users (or applications) and external LLM providers.
 
 ## Sequence Diagram
 
@@ -9,7 +9,7 @@ Here's the request flow, including the `asyncio.Queue` workers and the parallel 
 ```mermaid
 sequenceDiagram
     participant User
-    participant Proxy as IAI ITC DLP
+    participant Proxy as BMDLP
     participant Queue as Asyncio Queue
     participant MLWorker as ML Worker
     participant LLM as Upstream LLM

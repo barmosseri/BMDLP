@@ -27,13 +27,24 @@ if (-not (Test-Path $python)) {
     exit 1
 }
 # Variables this script manages: the machine value wins over a stale one in this window.
-foreach ($name in "AIDLP_PROXY__AUTH_TOKEN", "AIDLP_PROXY__HOST", "AIDLP_PROXY__WORKERS", "AIDLP_PROXY__TRUSTED_NETWORKS") {
+# Values stored under the pre-rename AIDLP_* names move to BMDLP_* (needs elevation, like the rest).
+foreach ($name in "BMDLP_PROXY__AUTH_TOKEN", "BMDLP_PROXY__HOST", "BMDLP_PROXY__WORKERS", "BMDLP_PROXY__TRUSTED_NETWORKS") {
+    $legacy = "AIDLP_" + $name.Substring(6)
+    $old = [Environment]::GetEnvironmentVariable($legacy, "Machine")
+    if ($old -and -not $ClientSetupOnly) {
+        if (-not [Environment]::GetEnvironmentVariable($name, "Machine")) {
+            [Environment]::SetEnvironmentVariable($name, $old, "Machine")
+        }
+        [Environment]::SetEnvironmentVariable($legacy, $null, "Machine")
+        Write-Host "Moved $legacy to $name."
+    }
     $value = [Environment]::GetEnvironmentVariable($name, "Machine")
+    if (-not $value) { $value = $old }
     if ($value) { Set-Item "env:$name" $value }
 }
 
 function Get-ProxySettings {
-    # The ports exactly as the proxy will see them (config.yaml + AIDLP_* variables).
+    # The ports exactly as the proxy will see them (config.yaml + BMDLP_* variables).
     Push-Location $root
     $previous = $ErrorActionPreference
     # Python prints config notices on stderr; they must not abort this script.
@@ -77,40 +88,40 @@ if ($ClientSetupOnly) {
 } else {
 
 # 1. Token and network bind (machine environment variables, read by the proxy at start).
-$token = [Environment]::GetEnvironmentVariable("AIDLP_PROXY__AUTH_TOKEN", "Machine")
+$token = [Environment]::GetEnvironmentVariable("BMDLP_PROXY__AUTH_TOKEN", "Machine")
 if (-not $token -or $NewToken) {
     $bytes = New-Object byte[] 32
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $token = -join ($bytes | ForEach-Object { $_.ToString("x2") })
-    [Environment]::SetEnvironmentVariable("AIDLP_PROXY__AUTH_TOKEN", $token, "Machine")
+    [Environment]::SetEnvironmentVariable("BMDLP_PROXY__AUTH_TOKEN", $token, "Machine")
     Write-Host "[1/4] New proxy token created."
 } else {
     Write-Host "[1/4] Keeping the existing proxy token (run with -NewToken to replace it)."
 }
-[Environment]::SetEnvironmentVariable("AIDLP_PROXY__HOST", "0.0.0.0", "Machine")
+[Environment]::SetEnvironmentVariable("BMDLP_PROXY__HOST", "0.0.0.0", "Machine")
 if ($Workers -lt 0) {
-    $existing = [Environment]::GetEnvironmentVariable("AIDLP_PROXY__WORKERS", "Machine")
+    $existing = [Environment]::GetEnvironmentVariable("BMDLP_PROXY__WORKERS", "Machine")
     $Workers = if ($existing) { [int]$existing } else { 0 }
 }
-[Environment]::SetEnvironmentVariable("AIDLP_PROXY__WORKERS", "$Workers", "Machine")
-$env:AIDLP_PROXY__AUTH_TOKEN = $token
-$env:AIDLP_PROXY__HOST = "0.0.0.0"
-$env:AIDLP_PROXY__WORKERS = "$Workers"
+[Environment]::SetEnvironmentVariable("BMDLP_PROXY__WORKERS", "$Workers", "Machine")
+$env:BMDLP_PROXY__AUTH_TOKEN = $token
+$env:BMDLP_PROXY__HOST = "0.0.0.0"
+$env:BMDLP_PROXY__WORKERS = "$Workers"
 
 # Office PCs in these subnets use the proxy with no password prompt (a PAC file
 # cannot carry a password). Anything outside them still needs the token.
 if (-not $TrustedNetwork) {
-    $existing = [Environment]::GetEnvironmentVariable("AIDLP_PROXY__TRUSTED_NETWORKS", "Machine")
+    $existing = [Environment]::GetEnvironmentVariable("BMDLP_PROXY__TRUSTED_NETWORKS", "Machine")
     $TrustedNetwork = if ($existing) { "keep" } else { Get-LanSubnet }
 }
 if ($TrustedNetwork -eq "none") {
-    [Environment]::SetEnvironmentVariable("AIDLP_PROXY__TRUSTED_NETWORKS", $null, "Machine")
-    Remove-Item env:AIDLP_PROXY__TRUSTED_NETWORKS -ErrorAction SilentlyContinue
+    [Environment]::SetEnvironmentVariable("BMDLP_PROXY__TRUSTED_NETWORKS", $null, "Machine")
+    Remove-Item env:BMDLP_PROXY__TRUSTED_NETWORKS -ErrorAction SilentlyContinue
 } elseif ($TrustedNetwork -and $TrustedNetwork -ne "keep") {
     $nets = @($TrustedNetwork -split "[,; ]+" | Where-Object { $_ } | ForEach-Object { '"' + $_ + '"' })
     $value = "[" + ($nets -join ",") + "]"
-    [Environment]::SetEnvironmentVariable("AIDLP_PROXY__TRUSTED_NETWORKS", $value, "Machine")
-    $env:AIDLP_PROXY__TRUSTED_NETWORKS = $value
+    [Environment]::SetEnvironmentVariable("BMDLP_PROXY__TRUSTED_NETWORKS", $value, "Machine")
+    $env:BMDLP_PROXY__TRUSTED_NETWORKS = $value
 }
 }
 
@@ -154,7 +165,7 @@ if (-not (Test-Path $ca)) {
     Write-Host "[4/4] No CA certificate yet ($ca). Run start.bat once, then run this again." -ForegroundColor Yellow
     exit 1
 }
-$token = $env:AIDLP_PROXY__AUTH_TOKEN
+$token = $env:BMDLP_PROXY__AUTH_TOKEN
 $out = Join-Path $root "client-setup"
 New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item $ca (Join-Path $out "dlp-ca.cer") -Force

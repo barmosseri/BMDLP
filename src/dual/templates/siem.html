@@ -104,8 +104,8 @@ that were detected.</p>
 <li>Role assignments take a few minutes. Then press <b>Send test</b> and run <code>IAIITCDLP_CL | where EventId == "TEST"</code>.</li>
 <li>Prefer CEF? Add an <b>ArcSight</b> or <b>Other SIEM</b> destination instead and point it at a Linux forwarder running the Azure Monitor Agent with the "Common Event Format (CEF) via AMA" connector. Events land in <code>CommonSecurityLog</code>.</li>
 {% elif platform.key == "elastic" %}
-<li>In Kibana go to Stack Management &rarr; <b>API keys</b> &rarr; Create. Give it <code>create_doc</code> and <code>auto_configure</code> on <code>logs-iai_itc_dlp-*</code> and paste the encoded key above.</li>
-<li>The default target, <code>logs-iai_itc_dlp-default</code>, matches Elastic's built-in <code>logs-*-*</code> template, so there's no mapping to set up. Fields follow ECS: <code>source.ip</code>, <code>user.name</code>, <code>destination.address</code>, <code>event.code</code>, <code>event.action</code>. Everything DLP-specific sits under <code>dlp.*</code>.</li>
+<li>In Kibana go to Stack Management &rarr; <b>API keys</b> &rarr; Create. Give it <code>create_doc</code> and <code>auto_configure</code> on <code>logs-bmdlp-*</code> and paste the encoded key above.</li>
+<li>The default target, <code>logs-bmdlp-default</code>, matches Elastic's built-in <code>logs-*-*</code> template, so there's no mapping to set up. Fields follow ECS: <code>source.ip</code>, <code>user.name</code>, <code>destination.address</code>, <code>event.code</code>, <code>event.action</code>. Everything DLP-specific sits under <code>dlp.*</code>.</li>
 <li>On OpenSearch, use <code>user:password</code> for a user that can write the index, and a plain index name if there's no data stream template.</li>
 <li>Press <b>Send test</b>, then look for <code>event.code: TEST</code> in Discover.</li>
 {% elif platform.key == "qradar" %}
@@ -135,16 +135,16 @@ custom properties (<code>action</code>, <code>entityTypes</code>, <code>reasons<
 &lt;/remote&gt;</pre></li>
 <li>Events go out as plain JSON lines with no syslog header, so Wazuh's built-in JSON decoder picks up every field (<code>event_id</code>, <code>action</code>, <code>src</code>, <code>usrName</code>, &hellip;).</li>
 <li>Wazuh only keeps events that match a rule. Add some to <code>local_rules.xml</code>, for example:
-<pre>&lt;group name="iai_itc_dlp,"&gt;
+<pre>&lt;group name="bmdlp,"&gt;
   &lt;rule id="100500" level="3"&gt;
     &lt;decoded_as&gt;json&lt;/decoded_as&gt;
     &lt;field name="product"&gt;^DLP$&lt;/field&gt;
-    &lt;description&gt;IAI ITC DLP: $(event_id)&lt;/description&gt;
+    &lt;description&gt;BMDLP: $(event_id)&lt;/description&gt;
   &lt;/rule&gt;
   &lt;rule id="100501" level="10"&gt;
     &lt;if_sid&gt;100500&lt;/if_sid&gt;
     &lt;field name="event_id"&gt;^DLP_BLOCK$&lt;/field&gt;
-    &lt;description&gt;IAI ITC DLP blocked a request from $(src)&lt;/description&gt;
+    &lt;description&gt;BMDLP blocked a request from $(src)&lt;/description&gt;
   &lt;/rule&gt;
 &lt;/group&gt;</pre></li>
 <li>Press <b>Send test</b> and look for rule 100500 in the Threat Hunting view.</li>
@@ -155,7 +155,7 @@ custom properties (<code>action</code>, <code>entityTypes</code>, <code>reasons<
 {% elif platform.key == "datadog" %}
 <li>Create an API key under Organization Settings &rarr; <b>API Keys</b>.</li>
 <li>Pick the site that matches your Datadog URL: <code>app.datadoghq.eu</code> means <code>datadoghq.eu</code>, and so on.</li>
-<li>Press <b>Send test</b> and search Logs for <code>source:iai-itc-dlp @event_id:TEST</code>. Every field arrives as an attribute, and the status follows the severity.</li>
+<li>Press <b>Send test</b> and search Logs for <code>source:bmdlp @event_id:TEST</code>. Every field arrives as an attribute, and the status follows the severity.</li>
 {% elif platform.key == "sumo" %}
 <li>Manage Data &rarr; Collection &rarr; add an <b>HTTP Logs &amp; Metrics</b> source to a hosted collector.</li>
 <li>Copy the source URL above. It contains the source's token, so it's stored like a password.</li>
@@ -166,7 +166,7 @@ custom properties (<code>action</code>, <code>entityTypes</code>, <code>reasons<
 <li>In the Google Cloud console create an API key limited to the Chronicle API.</li>
 <li>Paste all three above, press <b>Send test</b> and check the feed's status. Each request carries one JSON event.</li>
 {% else %}
-<li>Syslog follows RFC 5424 with facility local0, app name <code>didlp</code>, the host name <code>{{ hostname }}</code> and the event ID as MSGID. Messages are newline-framed over TCP and TLS.</li>
+<li>Syslog follows RFC 5424 with facility local0, app name <code>bmdlp</code>, the host name <code>{{ hostname }}</code> and the event ID as MSGID. Messages are newline-framed over TCP and TLS.</li>
 <li>Pick the format your SIEM parses best. CEF and LEEF work almost everywhere, and JSON suits anything with a JSON parser.</li>
 <li>HTTP posts one event per request, with <code>Content-Type: application/json</code> for JSON and <code>text/plain</code> otherwise.</li>
 <li>Press <b>Send test</b> and look for event ID <code>TEST</code>.</li>

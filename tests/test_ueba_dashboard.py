@@ -45,7 +45,7 @@ def app(engine, tmp_path, monkeypatch):
                 destination="chatgpt.com", action="block", findings=[CARD]))
     audits = []
     rt.ueba._audit_cb = lambda action, **kw: audits.append((action, kw))
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "pw-123456")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "pw-123456")
     ensure_admin(rt)
     client = TestClient(create_app(rt))
     client.post("/login", data={"username": "admin", "password": "pw-123456"})

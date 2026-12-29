@@ -155,7 +155,7 @@ class IdentityRegistry:
                 return
             self._pending.add(ip)
             if self._pool is None:
-                self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="didlp-dns")
+                self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bmdlp-dns")
         self._pool.submit(self._dns_job, ip)
 
     def _dns_job(self, ip: str) -> None:
@@ -476,7 +476,7 @@ class LdapDirectory:
                 try:
                     c.unbind()
                 except Exception:
-                    pass
+                    logger.debug("LDAP unbind failed", exc_info=True)
         return self._map(entry, username, suffix)
 
     def _lookup(self, conn, username: str) -> dict:
@@ -564,8 +564,8 @@ def _jwk_key(jwks: dict, kid, alg: str):
         curve = ec.SECP256R1() if crv == "P-256" else ec.SECP384R1()
         x, y = int.from_bytes(_b64u(k["x"]), "big"), int.from_bytes(_b64u(k["y"]), "big")
         return ec.EllipticCurvePublicNumbers(x, y, curve).public_key()
-    except (KeyError, ValueError, TypeError):
-        raise TokenError("bad_key")
+    except (KeyError, ValueError, TypeError) as exc:
+        raise TokenError("bad_key") from exc
 
 
 def _verify_signature(key, alg: str, signed: bytes, sig: bytes) -> None:
@@ -587,8 +587,8 @@ def _verify_signature(key, alg: str, signed: bytes, sig: bytes) -> None:
                 raise TokenError("bad_signature")
             r, s = int.from_bytes(sig[:size], "big"), int.from_bytes(sig[size:], "big")
             key.verify(encode_dss_signature(r, s), signed, ec.ECDSA(h))
-    except InvalidSignature:
-        raise TokenError("bad_signature")
+    except InvalidSignature as exc:
+        raise TokenError("bad_signature") from exc
 
 
 def _check_claims(claims: dict, *, issuer: str, audience: str, nonce: str, now: float, leeway: float,
@@ -623,8 +623,8 @@ def verify_id_token(token: str, jwks: dict, *, issuer: str, audience: str, nonce
         raise TokenError("malformed")
     try:
         header, claims, sig = json.loads(_b64u(parts[0])), json.loads(_b64u(parts[1])), _b64u(parts[2])
-    except (ValueError, UnicodeDecodeError):
-        raise TokenError("malformed")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise TokenError("malformed") from exc
     if not isinstance(header, dict) or not isinstance(claims, dict):
         raise TokenError("malformed")
     alg = header.get("alg")

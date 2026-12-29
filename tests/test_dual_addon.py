@@ -231,6 +231,7 @@ async def test_mode_switch_from_settings(engine, tmp_path):
 async def test_response_secret_is_masked(engine, tmp_path):
     addon = make_addon(engine, tmp_path)
     f = flow(b'{"prompt": "hello"}')
+    f.request.host = "api.openai.com"
     await addon.request(f)
     f.response = http.Response.make(200, json.dumps({"text": f"use {AWS}"}).encode(),
                                     {"Content-Type": "application/json"})
@@ -243,8 +244,26 @@ async def test_response_block_policy(engine, tmp_path):
     addon = make_addon(engine, tmp_path)
     addon.runtime.cfg.response_policy = "block"
     f = flow(b'{"prompt": "hello"}')
+    f.request.host = "api.openai.com"
     await addon.request(f)
     f.response = http.Response.make(200, f"use {AWS}".encode(), {"Content-Type": "text/plain"})
+    await addon.response(f)
+    assert f.response.status_code == 502
+
+
+async def test_ordinary_page_response_is_not_inspected(engine, tmp_path):
+    # Public pages (YouTube, news sites) embed client API keys, signed URLs
+    # and long numeric ids; checking them broke the pages.
+    addon = make_addon(engine, tmp_path, mode="rules", gemma_enabled=False)
+    addon.runtime.cfg.response_policy = "block"
+    f = tflow.tflow()
+    f.request.method, f.request.host, f.request.path = "GET", "www.youtube.com", "/watch?v=abc"
+    f.request.headers["X-Request-ID"] = "r-page"
+    page = f'<script>var c={{"INNERTUBE_API_KEY":"AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8","t":4111111111111111,"k":"{AWS}"}}</script>'
+    f.response = http.Response.make(200, page.encode(), {"Content-Type": "text/html"})
+    await addon.response(f)
+    assert f.response.status_code == 200 and f.response.content == page.encode()
+    addon.runtime.cfg.response_scope = "all"
     await addon.response(f)
     assert f.response.status_code == 502
 
@@ -323,7 +342,7 @@ async def test_html_clients_get_a_block_page(engine, tmp_path):
 
 @pytest.fixture
 def dash(engine, tmp_path, monkeypatch):
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "correct horse battery")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "correct horse battery")
     addon = make_addon(engine, tmp_path)
     assert ensure_admin(addon.runtime) is None
     client = TestClient(create_app(addon.runtime))
@@ -352,9 +371,9 @@ def test_dashboard_requires_login(dash):
 def test_logout_revokes_the_session_cookie(dash):
     client, _ = dash
     csrf = _login(client)
-    stolen = client.cookies.get("didlp_session")
+    stolen = client.cookies.get("bmdlp_session")
     assert client.post("/logout", data={"csrf": csrf}, follow_redirects=False).status_code == 303
-    client.cookies.set("didlp_session", stolen)
+    client.cookies.set("bmdlp_session", stolen)
     r = client.get("/", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].endswith("/login")
 
@@ -362,14 +381,15 @@ def test_logout_revokes_the_session_cookie(dash):
 def test_session_survives_a_dashboard_restart(dash):
     client, runtime = dash
     csrf = _login(client)
-    cookie = client.cookies.get("didlp_session")
+    cookie = client.cookies.get("bmdlp_session")
     restarted = TestClient(create_app(runtime))
-    restarted.cookies.set("didlp_session", cookie)
+    restarted.cookies.set("bmdlp_session", cookie)
     assert restarted.get("/", follow_redirects=False).status_code == 200
     assert restarted.post("/logout", data={"csrf": csrf}, follow_redirects=False).status_code == 303
     again = TestClient(create_app(runtime))
-    again.cookies.set("didlp_session", cookie)
+    again.cookies.set("bmdlp_session", cookie)
     assert again.get("/", follow_redirects=False).status_code == 303
+
 
 def test_dashboard_checks_host_and_sets_security_headers(engine, tmp_path):
     addon = make_addon(engine, tmp_path)
@@ -383,7 +403,7 @@ def test_dashboard_checks_host_and_sets_security_headers(engine, tmp_path):
 
 def test_admin_password_env_overrides_stored(dash, monkeypatch):
     client, runtime = dash
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "new-pass")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "new-pass")
     ensure_admin(runtime)
     r = client.post("/login", data={"username": "admin", "password": "new-pass"}, follow_redirects=False)
     assert r.status_code == 303

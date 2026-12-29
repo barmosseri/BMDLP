@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}AI Security Copilot | BMDLP{% endblock %}
+{% macro sc(n) %}<span class="score {{ 'hi' if n >= 65 else ('mid' if n >= 40 else 'lo') }}">{{ n }}</span>{% endmacro %}
+{% macro human(x) %}{{ (x or "") | replace("_", " ") | lower | capitalize }}{% endmacro %}
+{% block body %}
+<div class="head"><h2>AI Security Copilot</h2><span class="muted">Your role: <b>{{ role }}</b></span></div>
+{% set tab = "incidents" %}{% set show_todo = false %}{% include "_behavioral_nav.html" %}
+
+{% if items is not none %}
+<p class="lede">Users with risky activity in the last {{ cfg.copilot.window_hours | int }} hours, highest risk first. Each incident correlates proxy, DLP, UEBA, HR / IAM and endpoint events.</p>
+<details class="help"><summary>How to read an incident</summary>
+<p><b>Verified facts</b> link straight to recorded events. <b>Analysis</b> is an inference with a confidence level. <b>Hypotheses</b> always include a benign explanation. A statistical deviation is not proof of intent: confirm with the user's manager or the data owner before you act.</p></details>
+{% if items %}
+<table><tr><th>User</th><th class="num">Peak risk</th><th class="num">Risky events</th><th class="num">All events</th><th>Destinations</th><th>Last activity</th><th></th></tr>
+{% for c in items %}<tr><td><a href="/behavioral/incident?key={{ c.user_key | urlencode }}"><b>{{ c.subject }}</b></a></td><td class="num">{{ sc(c.max_score) }}</td><td class="num">{{ c.risky }}</td><td class="num">{{ c.events }}</td><td class="dest">{{ c.destinations | join(", ") }}</td><td class="nowrap">{{ c.last | when }}</td><td><a href="/behavioral/incident?key={{ c.user_key | urlencode }}">Investigate</a></td></tr>{% endfor %}
+</table>
+{% else %}<p class="ok-line">No users with risky activity in the window.</p>{% endif %}
+{% endif %}
+
+{% if inc %}
+<p class="skip"><a href="/behavioral/incidents">&larr; All incidents</a></p>
+<h3>{{ inc.subject }} <span class="tag">{{ human(inc.risk.level) }}</span> <span class="muted mono">{{ inc.id }}</span></h3>
+<div class="kpis">
+<div class="kpi{% if inc.risk.score >= 65 %} hot{% endif %}"><b>{{ inc.risk.score }}</b><span>Peak risk</span><small>{{ human(inc.risk.level) }}, out of 100</small></div>
+<div class="kpi"><b>{{ (inc.confidence * 100) | round(0) | int }}%</b><span>Evidence completeness</span><small>Not how likely the user is guilty</small></div>
+<div class="kpi"><b>{{ inc.classifications | length }}</b><span>Data classes</span><small>{% for c in inc.classifications[:4] %}{{ human(c) }}{% if not loop.last %}, {% endif %}{% endfor %}</small></div>
+<div class="kpi"><b>{{ inc.destinations | length }}</b><span>Destinations</span><small>{{ inc.destinations[:3] | join(", ") }}</small></div>
+</div>
+
+<h4>Summary <span class="muted">({{ inc.narrative_source }})</span></h4>
+<div class="prose">{% for line in inc.narrative.split("\n") if line.strip() %}{% set head, sep, rest = line.partition(". ") %}{% if sep and head.split(" ")[0].isupper() and head | length < 40 %}<p><b>{{ head | lower | capitalize }}.</b> {{ rest }}</p>{% else %}<p>{{ line }}</p>{% endif %}{% endfor %}</div>
+{% if inc.llm_error %}<p class="muted">LLM narrative not used: {{ inc.llm_error }}. The summary above is built from the evidence without the LLM.</p>{% endif %}
+
+{% if role in ("admin", "soc_analyst") %}
+<section class="callout" id="outcome">
+<h4>Record the outcome</h4>
+<p class="hint">Labels every scored event in this incident. Used to calibrate the risk model and propose policy tuning; nothing changes until an administrator approves it.</p>
+<form method="post" action="/behavioral/incident/label"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="key" value="{{ inc.user_key }}">
+<div class="radios" role="radiogroup" aria-label="Outcome">
+{% for val, name in [("true_positive", "True positive"), ("false_positive", "False positive"), ("benign", "Benign (authorised business activity)"), ("inconclusive", "Inconclusive")] %}<label><input type="radio" name="label" value="{{ val }}" required>{{ name }}</label>{% endfor %}
+</div>
+<div class="actions"><input name="note" placeholder="Investigation note (optional)" aria-label="Investigation note" style="flex:1 1 20rem;max-width:36rem"><button>Record outcome</button></div></form>
+{% if cfg.copilot.llm_narrative %}
+<form method="post" action="/behavioral/incident/narrative"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="key" value="{{ inc.user_key }}"><button class="quiet">Rewrite the summary with the LLM</button> <small class="muted">References are validated against the events.</small></form>
+{% endif %}
+</section>
+{% endif %}
+
+{% if inc.risk.explanation %}<h4>Why the risk score is {{ inc.risk.score }}</h4>
+<ul>{% for x in inc.risk.explanation %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+
+<h4>Recommended actions</h4>
+<ol>{% for a in inc.recommended_actions %}<li>{{ a }}</li>{% endfor %}</ol>
+
+<h4>Verified facts</h4>
+{% if inc.facts %}<ul>{% for f in inc.facts %}<li>{{ f.text }} {% for r in f.refs[:6] %}<a href="#{{ r | replace(':', '-') }}"><code>{{ r }}</code></a> {% endfor %}</li>{% endfor %}</ul>
+{% else %}<p class="empty">None.</p>{% endif %}
+
+<h4>Analysis</h4>
+{% if inc.conclusions %}<ul>{% for c in inc.conclusions %}<li>{{ c.text }}. <span class="muted">Confidence {{ (c.confidence * 100) | round(0) | int }}%.</span> {% for r in c.refs[:4] %}<a href="#{{ r | replace(':', '-') }}"><code>{{ r }}</code></a> {% endfor %}</li>{% endfor %}</ul>
+{% else %}<p class="empty">No conclusions can be drawn from the facts.</p>{% endif %}
+
+<h4>Hypotheses (unverified)</h4>
+<ul>{% for h in inc.hypotheses %}<li>{{ h.text }} <span class="muted">(~{{ (h.confidence * 100) | round(0) | int }}%)</span></li>{% endfor %}</ul>
+
+<h4 id="timeline">Timeline</h4>
+{% if inc.timeline %}
+<div class="scroll"><table><tr><th>Time</th><th>Source</th><th>Event</th><th>Decision</th><th class="num">Risk</th><th>Reference</th></tr>
+{% for r in inc.timeline %}<tr id="{{ r.ref | replace(':', '-') }}"><td class="nowrap">{{ r.time }}</td><td>{{ r.source | upper }}</td><td>{{ r.summary }}</td><td>{% if r.action %}<span class="a a-{{ r.action | lower }}">{{ human(r.action) }}</span>{% endif %}</td><td class="num">{% if r.risk is number %}{{ sc(r.risk) }}{% endif %}</td>
+<td>{% if r.ref.startswith("evt:") %}<a href="/events/{{ r.ref[4:] }}"><code>{{ r.ref }}</code></a>{% else %}<code>{{ r.ref }}</code>{% endif %}</td></tr>{% endfor %}
+</table></div>
+{% else %}<p class="empty">No events in the window.</p>{% endif %}
+{% endif %}
+{% endblock %}

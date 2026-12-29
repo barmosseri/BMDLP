@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import smtplib
 import socket
-import subprocess
+import subprocess  # nosec B404 - only used with fixed argument lists
 import sys
 import threading
 import time
@@ -37,7 +38,7 @@ SECRET_FIELDS = {"email": ("password",), "teams": ("url",), "webhook": ("url", "
 
 DEFAULTS = {
     "email": {"enabled": False, "actions": ["block", "review", "alert"], "host": "", "port": 587,
-              "security": "starttls", "username": "", "password": "", "sender": "", "to": ""},
+              "security": "starttls", "username": "", "password": "", "sender": "", "to": ""},  # nosec B105 - not a credential
     "teams": {"enabled": False, "actions": ["block", "review", "alert"], "url": ""},
     "webhook": {"enabled": False, "actions": ["block", "review", "warn", "alert"], "url": "", "auth_header": ""},
     "syslog": {"enabled": False, "actions": list(ALERT_ACTIONS), "host": "", "port": 514,
@@ -197,7 +198,7 @@ def syslog_message(c: dict, a: dict) -> bytes:
         head = "|".join(["CEF:0", "DualIntelligence", "DLP", "1.0", f"dlp_{a['action']}",
                          f"DLP {a['action']} {a.get('direction')}", str(_CEF_SEVERITY.get(a["action"], 3))])
         msg = head + "|" + " ".join(f"{k}={_cef_escape(v)}" for k, v in ext.items() if v != "")
-    line = f"<{pri}>1 {a['time']} {a['host']} didlp - - - {msg}"
+    line = f"<{pri}>1 {a['time']} {a['host']} bmdlp - - - {msg}"
     return line.encode("utf-8")
 
 
@@ -231,8 +232,10 @@ def send_eventlog(c: dict, a: dict) -> None:
     except ImportError:
         pass
     # eventcreate ships with Windows; creating the source needs admin rights once.
-    r = subprocess.run(
-        ["eventcreate", "/T", level, "/ID", str(event_id), "/L", "APPLICATION",
+    # Absolute path: a bare name would resolve through PATH and the working directory.
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "eventcreate.exe")
+    r = subprocess.run(  # nosec B603 - fixed executable, argument list, no shell
+        [exe, "/T", level, "/ID", str(event_id), "/L", "APPLICATION",
          "/SO", "DualIntelligenceDLP", "/D", message],
         capture_output=True, text=True, timeout=15,
     )
@@ -332,7 +335,7 @@ class AlertDispatcher:
     def _ensure_worker(self) -> None:
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, name="didlp-alerts", daemon=True)
+                self._thread = threading.Thread(target=self._run, name="bmdlp-alerts", daemon=True)
                 self._thread.start()
 
     def _run(self) -> None:

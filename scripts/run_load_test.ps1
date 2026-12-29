@@ -27,16 +27,16 @@ $python = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { throw "No .venv found; see README (Quick start)." }
 
 $data = Join-Path $env:TEMP ("dlp-load-data-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-$env:AIDLP_DUAL__DATA_DIR = $data
-$env:AIDLP_PROXY__PORT = "$BasePort"
-$env:AIDLP_DUAL__DASHBOARD_PORT = "$($BasePort + 1)"
-$env:AIDLP_PROXY__PAC_PORT = "$($BasePort + 2)"
-$env:AIDLP_PROXY__HOST = "127.0.0.1"
-$env:AIDLP_PROXY__UPSTREAM_INSECURE = "true"
-$env:AIDLP_PROXY__ALLOW_INTERNAL_UPSTREAMS = "true"
-$env:DIDLP_WATCH_SOURCES = "0"
-$env:AIDLP_PROXY__WORKERS = "$([Math]::Max(1, $Workers))"
-$env:AIDLP_PROXY__WORKER_BASE_PORT = "$($BasePort + 10)"
+$env:BMDLP_DUAL__DATA_DIR = $data
+$env:BMDLP_PROXY__PORT = "$BasePort"
+$env:BMDLP_DUAL__DASHBOARD_PORT = "$($BasePort + 1)"
+$env:BMDLP_PROXY__PAC_PORT = "$($BasePort + 2)"
+$env:BMDLP_PROXY__HOST = "127.0.0.1"
+$env:BMDLP_PROXY__UPSTREAM_INSECURE = "true"
+$env:BMDLP_PROXY__ALLOW_INTERNAL_UPSTREAMS = "true"
+$env:BMDLP_WATCH_SOURCES = "0"
+$env:BMDLP_PROXY__WORKERS = "$([Math]::Max(1, $Workers))"
+$env:BMDLP_PROXY__WORKER_BASE_PORT = "$($BasePort + 10)"
 $ports = @($BasePort)
 for ($i = 0; $i -lt [Math]::Max(1, $Workers) - 1; $i++) { $ports += $BasePort + 10 + $i }
 $log = Join-Path $data "proxy.log"

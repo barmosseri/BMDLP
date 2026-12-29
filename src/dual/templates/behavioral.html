@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Behavioral AI | BMDLP{% endblock %}
+{% block body %}
+<div class="head"><h2>Behavioral AI</h2><span class="muted">Your role: <b>{{ role }}</b></span></div>
+{% set tab = "overview" %}{% set show_todo = true %}{% include "_behavioral_nav.html" %}
+{% if not cfg.enabled %}<div class="warn">Behavioral AI is turned off (<code>dual.behavioral_ai.enabled</code>).</div>{% endif %}
+<p class="lede">Each request gets a 0-100 risk score that picks a graduated response: silent alert, coaching, a justification request, or a block.</p>
+<details class="help"><summary>How the score works</summary>
+<p>The score combines six components: user risk, content sensitivity, destination and tenant, activity, deviation from the user's own baseline and from their peer group, and HR / IAM / endpoint context. The rollout phase caps what is enforced, and behavioural signals alone never block.</p></details>
+
+<div class="kpis">
+<a class="kpi" href="#phase"><b class="word">{{ v.phase }}</b><span>Rollout phase</span><small>{% if v.phase == "monitor" %}Silent alerts only{% elif v.phase == "coach" %}Coaching and justifications{% else %}Full response ladder{% endif %}</small></a>
+<a class="kpi" href="/behavioral/governance#models"><b>v{{ v.model.version }}</b><span>Active risk model</span><small>by {{ v.model.created_by }}</small></a>
+<a class="kpi" href="#context"><b>{{ v.context.users }}</b><span>Users with HR / IAM context</span></a>
+<a class="kpi{% if v.context.active_adjustments %} hot{% endif %}" href="#context"><b>{{ v.context.active_adjustments | length }}</b><span>Active risk adjustments</span></a>
+<a class="kpi" href="#coaching"><b>{{ v.coaching.coached or 0 }}</b><span>Users coached</span><small>{% if v.coaching.effectiveness is not none %}{{ (v.coaching.effectiveness * 100) | round(0) | int }}% didn't repeat it{% else %}No data yet{% endif %}</small></a>
+<a class="kpi{% if v.justifications.insufficient %} hot{% endif %}" href="#justifications"><b>{{ v.justifications.insufficient }}</b><span>Weak justifications</span><small>{{ v.justifications.sufficient }} sufficient, {{ v.justifications.needs_verification }} to verify</small></a>
+</div>
+
+<h3 id="phase">Rollout phase</h3>
+{% set phases = [("monitor", "Monitor", "Collect telemetry, build baselines, find false positives (2-4 weeks)"), ("coach", "Coach", "Notify users and ask for business justifications"), ("enforce", "Enforce", "Block high-confidence violations, keep approved exceptions")] %}
+{% set ns = namespace(past=true) %}
+<ol class="steps">{% for key, name, what in phases %}{% if key == v.phase %}{% set ns.past = false %}{% endif %}
+<li class="{% if key == v.phase %}now{% elif ns.past %}done{% endif %}"{% if key == v.phase %} aria-current="step"{% endif %}><b>{{ name }}{% if key == v.phase %} (current){% endif %}</b><small>{{ what }}</small></li>{% endfor %}</ol>
+{% if role == "admin" %}
+<form method="post" action="/behavioral/phase" class="row">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label class="inline" for="phase-select">Move to</label>
+<select name="phase" id="phase-select" aria-label="Rollout phase">{% for key, name, what in phases %}<option value="{{ key }}" {% if key == v.phase %}selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+<input name="reason" placeholder="Reason, e.g. false-positive review completed" aria-label="Reason" required>
+<button>Change phase</button></form>
+<p class="hint">Every phase change is audited with your reason.</p>
+{% endif %}
+<details class="help"><summary>Current thresholds and weights</summary>
+<table class="kv">
+<tr><th>Thresholds</th><td>silent alert {{ v.model.params.thresholds.silent_alert }}, coach {{ v.model.params.thresholds.coach }}, justify {{ v.model.params.thresholds.justify }}, block {{ v.model.params.thresholds.block }}</td></tr>
+<tr><th>Weights</th><td>{% for k, w in v.model.params.weights.items() %}{{ k | replace("_", " ") }} {{ w }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>
+</table></details>
+
+<h3 id="context">Context feeds (HR, IAM, EDR)</h3>
+{% if v.context.feeds %}
+<table><tr><th>Feed</th><th class="num">Accepted</th><th class="num">Rejected</th><th>Last event</th></tr>
+{% for name, f in v.context.feeds.items() %}<tr><td>{{ name | upper }}</td><td class="num">{{ f.accepted or 0 }}</td><td class="num">{% if f.rejected %}<span class="bad">{{ f.rejected }}</span>{% else %}0{% endif %}</td><td>{{ f.last | when if f.last else "-" }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No context received yet.</p>
+<details class="help"><summary>How to connect a feed</summary><p>Send HR, IAM or EDR events to <code>POST /api/context/{hr|iam|edr}?vendor=workday|sap|entra|okta|defender|crowdstrike|sentinelone|generic</code> with a bearer token or an HMAC signature.</p></details>{% endif %}
+
+<h4>Active risk adjustments</h4>
+<p class="hint">Time-limited, policy-controlled points from recorded HR or IAM events. They are not findings about the person.</p>
+{% if v.context.active_adjustments %}
+<table><tr><th>User</th><th>Event</th><th class="num">Points</th><th>Expires</th><th>Why</th>{% if role == "admin" %}<th>Revoke</th>{% endif %}</tr>
+{% for a in v.context.active_adjustments | reverse %}<tr><td>{{ a.user }}</td><td>{{ a.kind | replace("_", " ") | capitalize }}</td><td class="num">+{{ a.points }}</td><td>{{ a.expires | when }}</td><td>{{ a.explanation }}</td>
+{% if role == "admin" %}<td><form method="post" action="/behavioral/adjustments/{{ a.id }}/revoke" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="reason" placeholder="Reason" aria-label="Reason to revoke" required><button class="quiet">Revoke</button></form></td>{% endif %}</tr>{% endfor %}
+</table>
+{% else %}<p class="empty">None.</p>{% endif %}
+
+<h4>Recent endpoint signals</h4>
+{% if v.context.edr_recent %}
+<table><tr><th>When</th><th>User</th><th>Signal</th><th>Device</th><th>Source</th></tr>
+{% for e in v.context.edr_recent[:20] %}<tr><td>{{ e.ts | when }}</td><td>{{ e.user }}</td><td>{{ e.kind | replace("_", " ") | capitalize }}</td><td>{{ e.device or "-" }}</td><td>{{ e.source }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">None.</p>{% endif %}
+
+<h3 id="justifications">Recent justifications</h3>
+<p class="hint">Vague text such as "testing" never releases a sensitive transfer; it goes to review. Wording is one small, bounded signal (at most +{{ cfg.justification.max_risk_delta }} / -{{ cfg.justification.max_credit }}), never evidence of intent.</p>
+{% if v.justifications.recent %}
+<table><tr><th>When</th><th>Verdict</th><th>Kind</th><th>Destination</th><th>Data</th><th class="num">Risk</th></tr>
+{% for j in v.justifications.recent %}<tr><td>{{ j.ts | when }}</td><td>{% if j.verdict == "sufficient" %}<span class="ok">Sufficient</span>{% elif j.verdict == "insufficient" %}<span class="bad">Insufficient</span>{% else %}{{ j.verdict | replace("_", " ") | capitalize }}{% endif %}</td><td>{{ j.kind | replace("_", " ") | capitalize }}</td><td>{{ j.destination or "-" }}</td><td>{{ (j.classes or []) | join(", ") | replace("_", " ") | lower }}</td><td class="num">{{ "%+d" | format(j.delta) }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">None yet.</p>{% endif %}
+
+<h3 id="peers">Peer groups</h3>
+<p class="hint">Activity that fewer than {{ (cfg.peers.rarity_threshold * 100) | round(0) | int }}% of a user's peers do in {{ cfg.peers.window_days }} days counts as a peer deviation. Groups need at least {{ cfg.peers.min_group_size }} members.</p>
+{% if v.peers %}
+<table><tr><th>Group</th><th class="num">Members</th><th>Common activity</th></tr>
+{% for g in v.peers %}<tr><td>{{ g.group }}</td><td class="num">{{ g.members }}</td><td>{% for t in g.top[:5] %}<span class="tag">{{ t.feature }} {{ (t.share * 100) | round(0) | int }}%</span>{% endfor %}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No peer groups yet. Groups need department or title data from the identity provider or HR context.</p>{% endif %}
+
+<h3 id="coaching">Coaching and model feedback</h3>
+<p>{{ v.coaching.coached or 0 }} user(s) coached{% if v.coaching.effectiveness is not none %}; {{ (v.coaching.effectiveness * 100) | round(0) | int }}% didn't repeat the action within {{ cfg.risk.coaching_followup_days }} days{% endif %}.
+{{ v.labels.total }} labelled outcome(s): {{ v.labels.positive }} true positive, {{ v.labels.negative }} false positive or benign, {{ v.labels.inconclusive }} inconclusive.
+<a href="/behavioral/governance#models">Calibrate the model</a></p>
+{% endblock %}

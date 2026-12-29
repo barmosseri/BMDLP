@@ -77,10 +77,10 @@ def _load(data: bytes, max_pixels: int):
         image.load()
     except OCRError:
         raise
-    except Image.DecompressionBombError:
-        raise OCRError("oversized", "The image is too large to read")
+    except Image.DecompressionBombError as exc:
+        raise OCRError("oversized", "The image is too large to read") from exc
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as e:
-        raise OCRError("corrupted", f"The image cannot be decoded: {type(e).__name__}")
+        raise OCRError("corrupted", f"The image cannot be decoded: {type(e).__name__}") from e
     if image.mode in ("RGBA", "LA", "P"):
         image = image.convert("RGBA")
         background = Image.new("RGBA", image.size, (255, 255, 255, 255))
@@ -110,11 +110,11 @@ def extract_text(
     future = _executor.submit(engine, pixels)
     try:
         result, _elapsed = future.result(timeout=timeout)
-    except FutureTimeout:
+    except FutureTimeout as exc:
         future.cancel()
-        raise OCRError("oversized", "Reading the image took too long")
+        raise OCRError("oversized", "Reading the image took too long") from exc
     except Exception as e:
-        raise OCRError("corrupted", f"The image cannot be read: {type(e).__name__}")
+        raise OCRError("corrupted", f"The image cannot be read: {type(e).__name__}") from e
     lines = []
     for box, text, score in result or []:
         if text and float(score) >= MIN_SCORE:

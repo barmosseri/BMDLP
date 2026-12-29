@@ -1,7 +1,7 @@
 {
-    "name": "aidlp-docs",
+    "name": "bmdlp-docs",
     "version": "1.0.0",
-    "description": "Documentation for AI DLP Proxy",
+    "description": "Documentation for BMDLP Proxy",
     "scripts": {
         "docs:dev": "vitepress dev",
         "docs:build": "vitepress build",

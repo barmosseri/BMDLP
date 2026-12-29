@@ -278,10 +278,10 @@ _CALL_BLOCK = re.compile(r"[\w$]\s*\([^()\n]*\)\s*\{$")
 # Decorators, annotations, attributes and module exports.
 _LANGUAGE_MARKERS = [
     ("java/c#", re.compile(r"^@(?:Override|Deprecated|Autowired|Component|Service|Repository|Controller|RestController"
-                        r"|Entity|Bean|Configuration|Test|SuppressWarnings|FunctionalInterface)\b")),
+                           r"|Entity|Bean|Configuration|Test|SuppressWarnings|FunctionalInterface)\b")),
     ("python", re.compile(r"^@\w+(?:\.\w+)*(?:\(.*\))?$")),
     ("java/c#", re.compile(r"^\[(?:Serializable|Authorize|AllowAnonymous|HttpGet|HttpPost|HttpPut|HttpDelete|Obsolete"
-                      r"|ApiController|Route|Fact|Theory|TestMethod|DllImport)\b")),
+                           r"|ApiController|Route|Fact|Theory|TestMethod|DllImport)\b")),
     ("javascript", re.compile(r"^export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const|let|interface|type|enum)\b")),
 ]
 # Infrastructure as code: two lines of the same kind must both appear.
@@ -367,7 +367,7 @@ CODE_SCORES = {
 }
 # Data sensitivity: points (out of 100) per organisational or secret signal.
 SENSITIVITY_SCORES = {
-    "secret": 50, "private_key": 60, "high_entropy_string": 30, "internal_repository": 30,
+    "secret": 50, "private_key": 60, "high_entropy_string": 30, "internal_repository": 30,  # nosec B105 - not a credential
     "internal_namespace": 25, "project_name": 25, "internal_host": 20, "private_ip": 15,
 }
 CODE_TIER_MONITOR, CODE_TIER_ALERT, CODE_TIER_REVIEW = 4, 7, 10
@@ -450,6 +450,89 @@ def _indented_tail(text: str, end: int) -> int:
     return end
 
 
+class _CodeScan:
+    """Per-line code and sensitivity signals for detect_source_code."""
+
+    def __init__(self, org: OrgContext):
+        self.org = org
+        self.votes: dict[str, int] = {}
+        self.found: set[str] = set()
+        self.sensitive: set[str] = set()
+        self.variables = 0
+        self.iac_seen: dict[str, list[bool]] = {k: [False, False] for k in _IAC}
+        self.iac_kind = self.construct_kind = None
+
+    def _vote(self, lang: str, n: int = 1) -> None:
+        self.votes[lang] = self.votes.get(lang, 0) + n
+
+    def code_line(self, line: str) -> bool:
+        """Record the code signatures on one stripped line; True if any."""
+        hit = False
+        for lang, rx in _CODE_LINE:
+            if rx.search(line):
+                self._vote(lang)
+                hit = True
+        for name, rx in (("function", _FUNCTION_DECL), ("class", _CLASS_DECL), ("import", _IMPORT),
+                         ("exception_handling", _EXCEPTION)):
+            if rx.search(line):
+                self.found.add(name)
+                hit = True
+        if line.endswith("{") and _CALL_BLOCK.search(line):
+            self.found.add("call_block")
+            hit = True
+        if _VARIABLE.search(line):
+            self.variables += 1
+            hit = True
+        for lang, rx in _LANGUAGE_MARKERS:
+            if rx.search(line):
+                self.found.add("language_marker")
+                self._vote(lang, 2)
+                hit = True
+                break
+        for lang, rx in _CONSTRUCTS:
+            if rx.search(line):
+                self.found.add("construct")
+                self.construct_kind = self.construct_kind or lang
+                self._vote(lang)
+                hit = True
+        return self._iac_line(line) or hit
+
+    def _iac_line(self, line: str) -> bool:
+        hit = False
+        for kind, pair in _IAC.items():
+            for i, rx in enumerate(pair):
+                if rx.search(line):
+                    self.iac_seen[kind][i] = True
+                    hit = True
+            if self.iac_kind is None and all(self.iac_seen[kind]):
+                self.iac_kind = kind
+        return hit
+
+    def sensitive_line(self, line: str) -> None:
+        """Record secrets and organisational identifiers on one stripped line."""
+        sensitive, org = self.sensitive, self.org
+        if _SECRET_IN_CODE.search(line) or all(rx.search(line) for rx in _CONN_STRING_PARTS):
+            sensitive.add("secret")
+        if _PRIVATE_KEY_LINE.match(line):
+            sensitive.add("private_key")
+        if "high_entropy_string" not in sensitive and any(
+            _secret_literal(m.group(1)) for m in _STRING_LITERAL.finditer(line)
+        ):
+            sensitive.add("high_entropy_string")
+        if _INTERNAL_HOST.search(line) or (org.domains and org.domains.search(line)):
+            sensitive.add("internal_host")
+        if _PRIVATE_IP.search(line):
+            sensitive.add("private_ip")
+        for name, rx in (("internal_namespace", org.namespaces), ("internal_repository", org.repositories),
+                         ("project_name", org.code_names)):
+            if rx is not None and rx.search(line):
+                sensitive.add(name)
+
+    def language(self) -> str:
+        specific = {k: v for k, v in self.votes.items() if k != "generic"}
+        return self.iac_kind or (max(specific, key=specific.get) if specific else self.construct_kind or "unknown")
+
+
 def detect_source_code(
     text: str, min_lines: int = 8, ratio: float = 0.4, file_name: str = "", min_score: int = CODE_TIER_MONITOR,
     org: OrgContext | None = None,
@@ -466,15 +549,9 @@ def detect_source_code(
     the non-empty lines) has at least the alert tier's code points. Syntax
     alone stays below the review tier: only sensitivity reaches it.
     """
-    org = org or OrgContext()
+    scan = _CodeScan(org or OrgContext())
     code = total = 0
     first = last = None
-    votes: dict[str, int] = {}
-    found: set[str] = set()
-    sensitive: set[str] = set()
-    variables = 0
-    iac_seen: dict[str, list[bool]] = {k: [False, False] for k in _IAC}
-    iac_kind = construct_kind = None
     pos = 0
     for line in text.split("\n"):
         start, pos = pos, pos + len(line) + 1
@@ -484,64 +561,16 @@ def detect_source_code(
         total += 1
         if len(stripped) > MAX_CODE_LINE:
             continue
-        hit = False
-        for lang, rx in _CODE_LINE:
-            if rx.search(stripped):
-                votes[lang] = votes.get(lang, 0) + 1
-                hit = True
-        for name, rx in (("function", _FUNCTION_DECL), ("class", _CLASS_DECL), ("import", _IMPORT),
-                         ("exception_handling", _EXCEPTION)):
-            if rx.search(stripped):
-                found.add(name)
-                hit = True
-        if stripped.endswith("{") and _CALL_BLOCK.search(stripped):
-            found.add("call_block")
-            hit = True
-        if _VARIABLE.search(stripped):
-            variables += 1
-            hit = True
-        for lang, rx in _LANGUAGE_MARKERS:
-            if rx.search(stripped):
-                found.add("language_marker")
-                votes[lang] = votes.get(lang, 0) + 2
-                hit = True
-                break
-        for lang, rx in _CONSTRUCTS:
-            if rx.search(stripped):
-                found.add("construct")
-                construct_kind = construct_kind or lang
-                votes[lang] = votes.get(lang, 0) + 1
-                hit = True
-        for kind, pair in _IAC.items():
-            for i, rx in enumerate(pair):
-                if rx.search(stripped):
-                    iac_seen[kind][i] = True
-                    hit = True
-            if iac_kind is None and all(iac_seen[kind]):
-                iac_kind = kind
-        if _SECRET_IN_CODE.search(stripped) or all(rx.search(stripped) for rx in _CONN_STRING_PARTS):
-            sensitive.add("secret")
-        if _PRIVATE_KEY_LINE.match(stripped):
-            sensitive.add("private_key")
-        if "high_entropy_string" not in sensitive and any(
-            _secret_literal(m.group(1)) for m in _STRING_LITERAL.finditer(stripped)
-        ):
-            sensitive.add("high_entropy_string")
-        if _INTERNAL_HOST.search(stripped) or (org.domains and org.domains.search(stripped)):
-            sensitive.add("internal_host")
-        if _PRIVATE_IP.search(stripped):
-            sensitive.add("private_ip")
-        for name, rx in (("internal_namespace", org.namespaces), ("internal_repository", org.repositories),
-                         ("project_name", org.code_names)):
-            if rx is not None and rx.search(stripped):
-                sensitive.add(name)
+        hit = scan.code_line(stripped)
+        scan.sensitive_line(stripped)
         if hit:
             code += 1
             first = start if first is None else first
             last = start + len(line.rstrip())
-    if variables >= 2:
+    found = scan.found
+    if scan.variables >= 2:
         found.add("variables")
-    if iac_kind:
+    if scan.iac_kind:
         found.add("iac")
     if code >= MIN_CODE_LINES:
         found.add("code_lines")
@@ -553,12 +582,11 @@ def detect_source_code(
     score = min(score, CODE_TIER_REVIEW - 1)
     if score < min_score or first is None:
         return None
-    specific = {k: v for k, v in votes.items() if k != "generic"}
-    language = iac_kind or (max(specific, key=specific.get) if specific else construct_kind or "unknown")
+    language = scan.language()
     ast_verified = language == "python" and python_ast_ok(text[first:_indented_tail(text, last)])
-    sensitivity = min(100, sum(SENSITIVITY_SCORES[s] for s in sensitive))
+    sensitivity = min(100, sum(SENSITIVITY_SCORES[s] for s in scan.sensitive))
     order = list(CODE_SCORES) + list(SENSITIVITY_SCORES)
-    signals = tuple(sorted(found | sensitive, key=order.index))
+    signals = tuple(sorted(found | scan.sensitive, key=order.index))
     return CodeAssessment(first, last, language, score, signals, ast_verified, sensitivity)
 
 
@@ -604,6 +632,7 @@ _USER_AGENT = re.compile(r"Mozilla/\d\.\d \([^()\n]{1,200}\)[^\n\"]{0,400}")
 
 def _in_user_agent(text: str, start: int, end: int) -> bool:
     return any(m.start() <= start and end <= m.end() for m in _USER_AGENT.finditer(text))
+
 
 # Credit-card-like digit runs that Presidio sometimes flags without a valid
 # checksum; the validator is the authority.

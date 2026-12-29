@@ -82,7 +82,7 @@ def headers(p: Provider, api_key: str | None) -> dict[str, str]:
         else:
             out[p.key_header] = api_key
     if p.id == "openrouter":
-        out["X-Title"] = "IAI ITC DLP"
+        out["X-Title"] = "BMDLP"
     return out
 
 

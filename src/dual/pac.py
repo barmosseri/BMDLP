@@ -90,7 +90,7 @@ def build_pac(proxy: str | list[str], bypass: list[str] | None = None, fallback_
     proxy_host = proxies[0].rsplit(":", 1)[0].strip("[]").lower()
     patterns = ["localhost", "*.local", "*.localhost", proxy_host] + [b.strip().lower() for b in bypass or [] if b.strip()]
     lines = [
-        "// IAI ITC DLP: proxy auto-config",
+        "// BMDLP: proxy auto-config",
         "function FindProxyForURL(url, host) {",
         "  host = host.toLowerCase();",
         '  if (isPlainHostName(host)) return "DIRECT";',
@@ -108,7 +108,7 @@ def setup_script(base: str, ca_sha256: str = "", agent_sha256: str = "") -> str:
     """`ca_sha256` / `agent_sha256` pin what the script downloads next, so a
     network attacker cannot swap the CA or the agent on the way; the script
     itself is pinned by the verified one-liner (`verified_command`)."""
-    return f"""# IAI ITC DLP client setup. Run it in PowerShell. Run as Administrator to trust the CA for all users.
+    return f"""# BMDLP client setup. Run it in PowerShell. Run as Administrator to trust the CA for all users.
 $ErrorActionPreference = "Stop"
 $base = "{base}"
 function Assert-Hash($path, $expected, $what) {{
@@ -162,7 +162,7 @@ def verified_command(base: str, script: bytes) -> str:
 
 def agent_script(base: str) -> str:
     """Tray agent: polls this computer's notices and shows desktop notifications."""
-    return f"""# IAI ITC DLP desktop notification agent (tray icon).
+    return f"""# BMDLP desktop notification agent (tray icon).
 $base = "{base}"
 $created = $false
 $mutex = New-Object System.Threading.Mutex($true, "Local\\DualDlpAgent", [ref]$created)
@@ -202,7 +202,7 @@ while ($true) {{
 
 
 def remove_script() -> str:
-    return """# IAI ITC DLP: removes the automatic proxy setting. The CA stays trusted; remove it in certlm.msc / certmgr.msc.
+    return """# BMDLP: removes the automatic proxy setting. The CA stays trusted; remove it in certlm.msc / certmgr.msc.
 $key = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
 Remove-ItemProperty $key -Name AutoConfigURL -ErrorAction SilentlyContinue
 Remove-Item (Join-Path ([Environment]::GetFolderPath("Startup")) "DualDLP-agent.cmd") -ErrorAction SilentlyContinue
@@ -289,7 +289,7 @@ class PacServer:
         if self.runtime is not None and (path == "/api/notifications" or path.startswith("/n/")):
             return self.portal(handler, None)
         if path == "/":
-            text = (f"IAI ITC DLP client setup\n\nPAC: {base}/proxy.pac\nCA:  {base}/ca.cer\n"
+            text = (f"BMDLP client setup\n\nPAC: {base}/proxy.pac\nCA:  {base}/ca.cer\n"
                     "Setup (PowerShell): use the verified command from the DLP console's Settings page;\n"
                     "it checks the script's SHA-256 before running it.\n")
             if self._resolver() is not None and self._resolver().portal_methods:
@@ -413,6 +413,21 @@ class PacServer:
 
         return canonical_client(handler.client_address[0])
 
+    def _notifications(self, client: str, query: str) -> tuple[int, str, bytes]:
+        """Polled by the client agent: notices for this computer since `since`."""
+        rt = self.runtime
+        params = parse_qs(query)
+        try:
+            since = int(params.get("since", ["0"])[0])
+        except ValueError:
+            since = 0
+        if hasattr(rt, "identities"):
+            # Unverified hints: computer name, Windows user and device ID.
+            rt.identities.report(client, params.get("host", [""])[0], params.get("user", [""])[0],
+                                 params.get("device", [""])[0])
+        body = {"latest": rt.notices.latest(), "notices": rt.notices.for_client(client, since)}
+        return 200, "application/json", json.dumps(body).encode()
+
     def portal(self, handler, form: dict | None) -> tuple[int, str, bytes]:
         """End-user pages. `form` is the parsed POST body (None for GET)."""
         rt = self.runtime
@@ -421,17 +436,7 @@ class PacServer:
         if form is not None and raw_path.lower() in ("/signin", "/signout"):
             return self.signin_post(handler, form, raw_path.lower())
         if raw_path.lower() == "/api/notifications" and form is None:
-            try:
-                since = int(parse_qs(query).get("since", ["0"])[0])
-            except ValueError:
-                since = 0
-            params = parse_qs(query)
-            if hasattr(rt, "identities"):
-                # Unverified hints: computer name, Windows user and device ID.
-                rt.identities.report(client, params.get("host", [""])[0], params.get("user", [""])[0],
-                                     params.get("device", [""])[0])
-            body = {"latest": rt.notices.latest(), "notices": rt.notices.for_client(client, since)}
-            return 200, "application/json", json.dumps(body).encode()
+            return self._notifications(client, query)
         parts = raw_path.split("/")  # "", "n", token[, op]
         if len(parts) not in (3, 4) or parts[1] != "n":
             return 404, "text/plain", b"not found"
@@ -449,6 +454,20 @@ class PacServer:
             return 400, "text/html; charset=utf-8", _page(
                 "Justification required", "<p>Go back and explain why.</p>").encode()
         if op == "confirm":
+            waiting = t.get("held") and t.get("status") == "pending"
+            analysis = _justify(rt, t["event"], justification, "confirm") if waiting else None
+            if analysis and analysis.get("hold"):
+                # An insufficient justification doesn't release the warning on its
+                # own: it goes to the security team as an exception request.
+                case = rt.request_exception(token, client, justification, analysis=analysis)
+                if case is None:
+                    return 404, "text/plain", b"not found"
+                why = "".join(f"<li>{html.escape(r)}</li>" for r in analysis["reasons"][:4])
+                return 202, "text/html; charset=utf-8", _page("More detail needed", (
+                    "<p>This explanation doesn't say enough about the business purpose to release the "
+                    f"request automatically:</p><ul>{why}</ul><p>The security team will review it (case "
+                    f"<b>{html.escape(case['id'])}</b>). A clear purpose and a ticket or approval reference "
+                    "help.</p>")).encode()
             minutes = float(rt.intel().get("confirm_valid_minutes", 10))
             if rt.notices.confirm(token, client, justification, minutes) is None:
                 return 409, "text/html; charset=utf-8", _page(
@@ -511,7 +530,7 @@ class PacServer:
             def log_message(self, *args):
                 pass
 
-        bind = "" if self.host in ("0.0.0.0", "::", "*") else self.host
+        bind = "" if self.host in ("0.0.0.0", "::", "*") else self.host  # nosec B104
         self.server = _BoundedHTTPServer((bind, self.port), Handler)
         threading.Thread(target=self.server.serve_forever, name="pac-server", daemon=True).start()
         shown = self.public_host or (self.host if bind else "<this-pc-ip>")
@@ -529,6 +548,21 @@ _TITLES = {
     "block": "Blocked", "review": "Held for security review", "mask": "Sent with sensitive data removed",
     "warn": "Sent with a warning", "alert": "Sent (reported to the security team)", "allow": "Sent",
 }
+
+
+def _justify(rt, event: dict, text: str, kind: str) -> dict | None:
+    """NLP analysis of a user's justification (behavioural AI), or None."""
+    behavioral = getattr(rt, "behavioral", None)
+    bcfg = getattr(getattr(rt, "cfg", None), "behavioral_ai", None)
+    if behavioral is None or bcfg is None or not (bcfg.enabled and bcfg.justification.enabled):
+        return None
+    try:
+        analysis = behavioral.justification_review(event, text, kind)
+    except Exception:
+        logger.exception("justification analysis failed")
+        return None
+    event["justification_analysis"] = {k: analysis[k] for k in ("verdict", "quality", "risk_delta", "reasons")}
+    return analysis
 
 
 def _page(title: str, body: str) -> str:

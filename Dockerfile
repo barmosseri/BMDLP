@@ -55,7 +55,7 @@ FROM python:3.12-slim@sha256:78387bc3881b8273120a12ebe6c1ab22b018ccc2c9adf565ae1
 #   --build-arg VCS_REF=$(git rev-parse HEAD) --build-arg VERSION=4.0.3
 ARG VCS_REF=unknown
 ARG VERSION=unknown
-LABEL org.opencontainers.image.title="aidlp" \
+LABEL org.opencontainers.image.title="bmdlp" \
       org.opencontainers.image.description="DLP proxy for LLM endpoints" \
       org.opencontainers.image.source="https://github.com/fabriziosalmi/aidlp" \
       org.opencontainers.image.licenses="MIT" \

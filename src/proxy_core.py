@@ -26,7 +26,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from mitmproxy import ctx, http  # noqa: E402
 from mitmproxy.net.http.url import parse_authority  # noqa: E402
-from src import __version__ as AIDLP_VERSION  # noqa: E402
+from src import __version__ as BMDLP_VERSION  # noqa: E402
 from src import deep_inspect  # noqa: E402
 from src.deep_inspect import ExtractionError  # noqa: E402
 from src.dlp_engine import DLPEngine  # noqa: E402
@@ -186,6 +186,7 @@ def _whole_body(raw: bytes, encoding: str, limit: int) -> bytes | None:
         return body
     return None
 
+
 # Charsets the body may be declared in. Each is ASCII-compatible, so what we
 # inspect is what an upstream that ignores the charset parameter would read.
 # An exotic charset (cp037, utf-16, ...) used to turn the prompt into garbage
@@ -215,10 +216,10 @@ def _parse_content_type(content_type: str) -> tuple[str, str | None]:
     if charset is not None:
         try:
             charset = codecs.lookup(charset).name
-        except LookupError:
+        except LookupError as exc:
             raise UninspectableRequest(
                 415, "unsupported_charset", f"Unsupported charset: {charset}"
-            )
+            ) from exc
     return mime.strip().lower(), charset
 
 
@@ -281,10 +282,10 @@ def _decode_body(content: bytes, content_type: str) -> tuple[str, str]:
             )
         try:
             return content.decode("utf-8"), "utf-8"
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as exc:
             raise UninspectableRequest(
                 400, "invalid_encoding", "JSON body is not valid UTF-8"
-            )
+            ) from exc
 
     if charset is not None:
         if charset not in TEXT_CHARSETS:
@@ -293,10 +294,10 @@ def _decode_body(content: bytes, content_type: str) -> tuple[str, str]:
             )
         try:
             return content.decode(charset), charset
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as exc:
             raise UninspectableRequest(
                 400, "invalid_encoding", f"Body is not valid {charset}"
-            )
+            ) from exc
 
     try:
         return content.decode("utf-8"), "utf-8"
@@ -382,11 +383,11 @@ def _safe_request_id(value: str | None) -> str | None:
 
 # A header whose name matches a term is renamed to this, numbered when
 # several are: "[REDACTED]" is not a valid header-name token.
-REDACTED_HEADER_NAME = "X-AIDLP-Redacted-Header"
+REDACTED_HEADER_NAME = "X-BMDLP-Redacted-Header"
 
 # Hostnames the health probe answers on. Any other host is relayed, so an
 # upstream path that happens to be /_health is no longer hijacked.
-HEALTH_HOSTS = frozenset({"aidlp", "aidlp.health"})
+HEALTH_HOSTS = frozenset({"bmdlp", "bmdlp.health"})
 
 
 _SITE_LOCAL_V6 = ipaddress.ip_network("fec0::/10")
@@ -494,7 +495,7 @@ def _new_stats() -> dict:
 
 PROXY_AUTH_HEADER = "Proxy-Authorization"
 PROXY_AUTHENTICATE_HEADER = "Proxy-Authenticate"
-AUTH_REALM = 'Basic realm="aidlp"'
+AUTH_REALM = 'Basic realm="bmdlp"'
 
 LOOPBACK_NAMES = frozenset({"localhost", "ip6-localhost", "localhost.localdomain"})
 
@@ -677,7 +678,7 @@ class DLPAddon:
             "certificate the upstream presents, so redacted prompts can still "
             "be intercepted and altered in transit. To restore verification: "
             "drop --ssl-insecure if you launch mitmdump directly, or unset "
-            "proxy.upstream_insecure if you start via the aidlp CLI."
+            "proxy.upstream_insecure if you start via the bmdlp CLI."
         )
         return True
 
@@ -744,7 +745,7 @@ class DLPAddon:
                 "No proxy.auth_token is set, so callers are not "
                 f"authenticated. Tolerated only because the proxy is bound to "
                 f"{listen_host!r}, reachable from this machine alone. Set "
-                "proxy.auth_token (AIDLP_PROXY__AUTH_TOKEN) before binding "
+                "proxy.auth_token (BMDLP_PROXY__AUTH_TOKEN) before binding "
                 "anywhere else."
             )
             return
@@ -764,7 +765,7 @@ class DLPAddon:
             f"Refusing to relay: bound to {listen_host or 'every interface'!r} "
             "with no proxy.auth_token set, which would be an open proxy for "
             "anything that can reach this port. Set proxy.auth_token "
-            "(AIDLP_PROXY__AUTH_TOKEN), or bind proxy.host to loopback."
+            "(BMDLP_PROXY__AUTH_TOKEN), or bind proxy.host to loopback."
         )
 
     def is_trusted_client(self, flow) -> bool:
@@ -1082,7 +1083,7 @@ class DLPAddon:
         healthy, details = self.dlp_engine.health_report()
         payload = {"status": "ok" if healthy else "unhealthy"}
         if self.is_authenticated(flow):
-            payload["version"] = AIDLP_VERSION
+            payload["version"] = BMDLP_VERSION
             payload["details"] = details
         flow.response = http.Response.make(
             200 if healthy else 503,
@@ -1110,13 +1111,7 @@ class DLPAddon:
 
     async def _handle_request(self, flow: http.HTTPFlow):
         # Redact the outgoing request: client -> proxy -> LLM endpoint.
-
-        # Correlation ID: forwarded and logged, so only a plain identifier is
-        # kept; anything else is replaced with one of our own.
-        request_id = _safe_request_id(flow.request.headers.get("X-Request-ID"))
-        if request_id is None:
-            request_id = os.urandom(16).hex()
-            flow.request.headers["X-Request-ID"] = request_id
+        request_id = self._correlation_id(flow)
 
         # Exempt from authentication so container health checks work, but
         # only on the proxy's own host names, and it says little to
@@ -1148,39 +1143,65 @@ class DLPAddon:
         # untelemetered, so traffic dashboards silently undercounted.
         FLOWS_SEEN_TOTAL.inc()
 
+        refusal = self._transport_refusal(flow)
+        if refusal is not None:
+            _block(flow, *refusal)
+            return
+
+        content, ok = self._load_request_body(flow, request_id)
+        if not ok:
+            return
+
+        content_type = flow.request.headers.get("Content-Type", "")
+        inspect_body = bool(content) and not (
+            _is_binary_content_type(content_type) and _looks_binary(content)
+        )
+        # The query string is scanned on every method: a plain
+        # GET /v1/completions?prompt=<secret> used to sail straight through.
+        inspect_query = bool(flow.request.query)
+
+        # Await the redaction so it happens BEFORE forwarding. This makes
+        # the proxy blocking for the duration of the analysis.
+        await self.process_request(
+            flow,
+            inspect_body=inspect_body,
+            inspect_query=inspect_query,
+            inspect_metadata=True,
+        )
+
+    @staticmethod
+    def _correlation_id(flow: http.HTTPFlow) -> str:
+        """Correlation ID: forwarded and logged, so only a plain identifier
+        is kept; anything else is replaced with one of our own."""
+        request_id = _safe_request_id(flow.request.headers.get("X-Request-ID"))
+        if request_id is None:
+            request_id = os.urandom(16).hex()
+            flow.request.headers["X-Request-ID"] = request_id
+        return request_id
+
+    def _transport_refusal(self, flow: http.HTTPFlow) -> tuple | None:
+        """(status, code, message) for request framing the DLP can't inspect."""
         if "websocket" in flow.request.headers.get("Upgrade", "").lower() and not self._websocket_upgrade_allowed():
-            _block(
-                flow,
-                403,
-                "websocket_blocked",
-                "WebSocket traffic cannot be inspected by the DLP proxy",
-            )
-            return
-
+            return 403, "websocket_blocked", "WebSocket traffic cannot be inspected by the DLP proxy"
         if flow.request.stream:
-            _block(
-                flow, 413, "request_streamed", "Streamed request bodies are not allowed"
-            )
-            return
-
+            return 413, "request_streamed", "Streamed request bodies are not allowed"
         encoding = flow.request.headers.get("Content-Encoding", "").strip().lower()
         if encoding not in SUPPORTED_CONTENT_ENCODINGS:
-            _block(
-                flow,
-                415,
-                "unsupported_content_encoding",
-                f"Unsupported Content-Encoding: {encoding}",
-            )
-            return
+            return 415, "unsupported_content_encoding", f"Unsupported Content-Encoding: {encoding}"
+        return None
 
-        # Raises on a corrupt body for a supported encoding; request() turns
-        # that into a block.
+    @staticmethod
+    def _load_request_body(flow: http.HTTPFlow, request_id: str) -> tuple[bytes | None, bool]:
+        """(whole decoded body, ok); not ok means flow.response refuses it.
+        Raises on a corrupt body for a supported encoding; request() turns
+        that into a block."""
+        encoding = flow.request.headers.get("Content-Encoding", "").strip().lower()
         content = flow.request.content
         try:
             whole = _whole_body(flow.request.raw_content or b"", encoding, MAX_BODY_BYTES)
         except (ValueError, zlib.error):
             _block(flow, 415, "corrupt_content_encoding", "The compressed body has data after its end")
-            return
+            return None, False
         if whole is not None and whole != content:
             # mitmproxy decodes only the first gzip member; an upstream reads
             # them all. Forwarded as one member, so it reads what was inspected.
@@ -1200,24 +1221,8 @@ class DLPAddon:
                 b'"code": "request_too_large"}}',
                 {"Content-Type": "application/json"},
             )
-            return
-
-        content_type = flow.request.headers.get("Content-Type", "")
-        inspect_body = bool(content) and not (
-            _is_binary_content_type(content_type) and _looks_binary(content)
-        )
-        # The query string is scanned on every method: a plain
-        # GET /v1/completions?prompt=<secret> used to sail straight through.
-        inspect_query = bool(flow.request.query)
-
-        # Await the redaction so it happens BEFORE forwarding. This makes
-        # the proxy blocking for the duration of the analysis.
-        await self.process_request(
-            flow,
-            inspect_body=inspect_body,
-            inspect_query=inspect_query,
-            inspect_metadata=True,
-        )
+            return None, False
+        return content, True
 
     async def _redact_scalar(self, value, stats: dict, request_id: str):
         """Redact a JSON string or number; other scalars pass through."""
@@ -1286,10 +1291,10 @@ class DLPAddon:
             # that does not parse cleanly is refused rather than guessed at.
             try:
                 data = json.loads(content_str.removeprefix("\ufeff"))
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
                 raise UninspectableRequest(
                     400, "invalid_json", "Body is declared as JSON but is not valid JSON"
-                )
+                ) from exc
             ensure_ascii = charset == "ascii"
             original_json = json.dumps(data, ensure_ascii=ensure_ascii)
             redacted_content = json.dumps(

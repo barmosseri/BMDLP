@@ -2,7 +2,7 @@ import { defineConfig } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
 
 export default withMermaid(defineConfig({
-    title: "IAI ITC DLP",
+    title: "BMDLP",
     description: "Secure LLM Gateway with Data Loss Prevention",
     base: '/aidlp/',
     // The hostname carries the base path on purpose: VitePress joins it with each
@@ -29,7 +29,7 @@ export default withMermaid(defineConfig({
         ]
       : []),
         ['meta', { property: 'og:image', content: '/aidlp/banner.png' }],
-        ['meta', { property: 'og:title', content: 'IAI ITC DLP' }],
+        ['meta', { property: 'og:title', content: 'BMDLP' }],
         ['meta', { property: 'og:description', content: 'Secure Gateway for LLMs with Real-time PII Redaction' }],
         ['link', { rel: 'icon', href: '/aidlp/favicon.ico' }]
     ],
@@ -51,7 +51,7 @@ export default withMermaid(defineConfig({
             {
                 text: 'Introduction',
                 items: [
-                    { text: 'What is IAI ITC DLP?', link: '/guide/introduction' },
+                    { text: 'What is BMDLP?', link: '/guide/introduction' },
                     { text: 'Architecture', link: '/guide/architecture' },
                     { text: 'Getting Started', link: '/guide/getting-started' },
                     { text: 'Deployment', link: '/guide/deployment' },
@@ -64,7 +64,8 @@ export default withMermaid(defineConfig({
                     { text: 'Inspection Capabilities', link: '/concepts/capabilities' },
                     { text: 'Redaction Engine', link: '/concepts/redaction' },
                     { text: 'Secrets Management', link: '/concepts/secrets' },
-                    { text: 'Identity & Behaviour Analytics', link: '/concepts/identity-ueba' }
+                    { text: 'Identity & Behaviour Analytics', link: '/concepts/identity-ueba' },
+                    { text: 'Security Intelligence', link: '/concepts/security-intelligence' }
                 ]
             },
             {

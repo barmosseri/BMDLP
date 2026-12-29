@@ -298,7 +298,7 @@ class DLPEngine:
 
         if not self.poller_task:
             # Every provider gets a poller, not only Vault. The file provider
-            # had none, so `aidlp add-term` changed terms.txt while a running
+            # had none, so `bmdlp add-term` changed terms.txt while a running
             # proxy kept redacting from its original in-memory set -- exactly
             # what the CLI told the operator would not happen.
             self.poller_task = asyncio.create_task(self._term_poller())

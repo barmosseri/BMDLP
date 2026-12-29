@@ -113,6 +113,17 @@ class Recorder:
             event["case_id"] = self.cases.open(event)["id"]
         if self.cfg.ueba.enabled and event.get("user_key"):
             self._ueba_observe(event, ueba)
+        behavioral = getattr(self, "behavioral", None)
+        if behavioral is not None and self.cfg.behavioral_ai.enabled:
+            behavioral.observe(event)
+            b = event.get("behavioral") or {}
+            if b.get("would_level") == "block" or (b.get("casb") or {}).get("action") == "block":
+                # High-priority SOC signal, also in monitor/coach phases (what would have been blocked).
+                self.siem.audit("behavioral_high_risk", user=event.get("user") or event.get("user_key", ""),
+                                src=event.get("client", ""), outcome=event.get("action"), score=b.get("score"),
+                                level=b.get("would_level"), phase=b.get("phase"), event_id=event.get("id", ""),
+                                destination=destination, factors=" | ".join(b.get("explanation") or [])[:500],
+                                model=b.get("model_version"))
         logger.info("dlp_decision", extra={"event": event})
         self.siem.decision(event)
         return event
@@ -147,7 +158,6 @@ class Recorder:
     def publish_notice(self, result) -> None:
         if result.token:
             self.notices.publish(result.token, self.user_url(result.token))
-
 
     def finalize(self, result) -> None:
         """The final action of an inspection is known: alert and notify the user."""

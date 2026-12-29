@@ -4,7 +4,7 @@ proxy:
   # so a wider bind would be an open relay for anything that can reach this
   # machine. Binding elsewhere without a token is refused outright.
   # To serve other PCs on the network: host: 0.0.0.0 AND set
-  # AIDLP_PROXY__AUTH_TOKEN (clients give it as the proxy password).
+  # BMDLP_PROXY__AUTH_TOKEN (clients give it as the proxy password).
   host: 127.0.0.1
   metrics_port: 9090
   # The Prometheus endpoint is unauthenticated; kept off the network on its
@@ -12,11 +12,11 @@ proxy:
   metrics_host: 127.0.0.1
   # Shared secret callers must present as `Proxy-Authorization: Bearer <token>`
   # or `Basic base64(user:<token>)`. Required to bind anything but loopback.
-  # Supply it via AIDLP_PROXY__AUTH_TOKEN rather than committing it here.
+  # Supply it via BMDLP_PROXY__AUTH_TOKEN rather than committing it here.
   # auth_token: null
   # Office networks whose PCs may use the proxy with no password (needed for
   # automatic PAC/WPAD setup -- a PAC file cannot carry a password). Others
-  # need auth_token, or are refused. Env: AIDLP_PROXY__TRUSTED_NETWORKS='["192.168.1.0/24"]'
+  # need auth_token, or are refused. Env: BMDLP_PROXY__TRUSTED_NETWORKS='["192.168.1.0/24"]'
   trusted_networks: []
   # Automatic client setup server: /proxy.pac, /wpad.dat, /ca.cer, /setup.ps1.
   # 0 disables it. Use 80 for DNS-based WPAD discovery (http://wpad.<domain>/wpad.dat).
@@ -32,7 +32,7 @@ proxy:
   # workers listen on `port` and worker_base_port, worker_base_port+1, ...;
   # the PAC file gives each client PC one of them (clients must use the PAC
   # file, not a manually entered proxy, for the load to spread).
-  # Env: AIDLP_PROXY__WORKERS. One machine only (see docs/load_testing_report.md).
+  # Env: BMDLP_PROXY__WORKERS. One machine only (see docs/load_testing_report.md).
   workers: 1
   worker_base_port: 8090
   # Skip verification of the upstream server's certificate. Leave this false.
@@ -71,10 +71,10 @@ dlp:
     vault:
       url: "http://localhost:8200"
       token: "" # Set via VAULT_TOKEN env var
-      path: "aidlp/terms"
+      path: "bmdlp/terms"
   replacement_token: "[REDACTED]"
 
-# IAI ITC DLP. Everything runs in this one process: no database,
+# BMDLP. Everything runs in this one process: no database,
 # no Prometheus server, no Redis. Most of this can also be changed at runtime
 # from the dashboard (stored encrypted in <data_dir>/settings.enc).
 dual:
@@ -99,6 +99,10 @@ dual:
   presidio_ignore: [DATE_TIME, NRP, URL]
   # Deterministic check of upstream responses for leaked secrets: mask | block | off
   response_policy: mask
+  # Which responses get it: genai (GenAI apps and file downloads) | all.
+  # Ordinary web pages carry public API keys, tokens and long ids, so "all"
+  # breaks sites like YouTube.
+  response_scope: genai
   # What happens when an inspection engine or the inspection pipeline
   # fails or times out. fail_closed: block (reason ENGINE_FAILURE).
   # fail_open: forward and record an alert (reason FAIL_OPEN).
@@ -149,7 +153,7 @@ dual:
     base_url: http://127.0.0.1:11434/v1   # blank = the provider's default
     model: gemma4
     # api_key: set it in the dashboard (stored encrypted) or via
-    # AIDLP_DUAL__GEMMA__API_KEY. Never commit it here.
+    # BMDLP_DUAL__GEMMA__API_KEY. Never commit it here.
     timeout: 30
     max_concurrency: 4
     max_chars_per_call: 12000
@@ -453,6 +457,7 @@ dual:
     enabled: true
     proxy_auth: "off"           # "off", "local" or "ldap": check Proxy-Authorization (Basic) sign-ins
     portal_login: []            # sign-in methods on the portal (http://<proxy>:8082/signin): local, ldap, oidc
+    allow_cleartext_credentials: false  # proxy and portal are plain HTTP: off a loopback bind, password sign-in is disabled unless true
     require_identity: false     # true = refuse traffic from anyone who isn't signed in
     session_ttl_minutes: 480    # a portal or SSO sign-in links the computer's IP to the user this long
     credential_cache_seconds: 600   # good directory checks are remembered (as a salted hash) this long

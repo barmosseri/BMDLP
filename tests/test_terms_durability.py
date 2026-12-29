@@ -47,7 +47,7 @@ class _Ctx:
         return False
 
 
-# --- AIDLP-DATA-04: terms are validated before becoming keywords -----------
+# --- BMDLP-DATA-04: terms are validated before becoming keywords -----------
 
 
 def test_validate_terms_keeps_ordinary_entries():
@@ -97,7 +97,7 @@ def test_non_utf8_terms_file_is_a_fetch_failure(tmp_path):
         FileTermProvider(str(terms)).get_terms()
 
 
-# --- AIDLP-DATA-03: the write is atomic ------------------------------------
+# --- BMDLP-DATA-03: the write is atomic ------------------------------------
 
 
 def test_write_is_all_or_nothing(tmp_path):
@@ -134,7 +134,7 @@ def test_add_term_writes_atomically(tmp_path, monkeypatch):
     assert terms.read_text(encoding="utf-8") == "alpha\nbravo\n"
 
 
-# --- AIDLP-DATA-01: there is something to restore from ---------------------
+# --- BMDLP-DATA-01: there is something to restore from ---------------------
 
 
 def test_add_term_keeps_the_previous_contents_as_a_backup(tmp_path):
@@ -179,7 +179,7 @@ def test_first_write_has_no_backup_to_make(tmp_path):
     assert not (tmp_path / ("terms.txt" + TERMS_BACKUP_SUFFIX)).exists()
 
 
-# --- AIDLP-DATA-02: the file provider is polled too ------------------------
+# --- BMDLP-DATA-02: the file provider is polled too ------------------------
 
 
 @pytest.mark.asyncio

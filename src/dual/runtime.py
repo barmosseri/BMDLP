@@ -120,6 +120,13 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
         self.identities = IdentityRegistry(self.settings.file("identities.enc"))
         self.identity_resolver = IdentityResolver(dual_config.identity, self.settings, self.identities,
                                                   audit=self.siem.audit)
+        from src.dual.behavioral_ai import BehavioralAI
+        self.behavioral = BehavioralAI(
+            dual_config.behavioral_ai, self.settings, audit=self.siem.audit, events=self.events,
+            internal_domains=dual_config.smtp.internal_domains,
+            covered_terms=lambda: {n.lower() for n in self.detection.code_names()} if hasattr(self, "detection")
+            else set())
+        self.learning.listeners.append(self.behavioral.on_feedback)
 
     def pac_setup(self) -> str:
         """Hash-verified one-line client setup (computed on demand: the CA may
@@ -129,7 +136,6 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
         return self.pac_server.setup_command(self.pac_base)
 
     # ------------------------------------------------------------ settings
-
 
     def ai_context(self, destination: str, client: str, intel: dict | None = None, key: str = "") -> str:
         """Trusted context for Engine B: what the organisation cares about,
@@ -274,12 +280,18 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
 
         assessment = gemma_res.assessment
         decision, behavior = self._advisory(decision, assessment, intel, client, destination, bool(correlated))
-        decision, ueba = self._ueba_advisory(decision, {
+        decision, ueba = self._ueba_advisory(decision, ufeatures := {
             **(extra or {}), "user_key": ukey, "direction": "request", "destination": destination,
             "client": client, "identity": identity or {}, "identity_verified": bool(identity and identity.get("verified")),
             "findings": [c.summary() for c in decision.findings], "reasons": list(decision.reason_codes),
             "action": decision.action.value, "ai": assessment or {},
         })
+        ufeatures.update(self._intel_features(norm, extra, decision, request_id))
+        decision, behavioral = self._behavioral_advisory(decision, ufeatures, ueba)
+        if behavioral is not None:
+            extra = {**(extra or {}), "behavioral": behavioral}
+            decision, extra = self._redact(decision, extra, by_id, policy)
+        self._discover(norm, extra, ukey, destination, decision)
         decision, replacements = self._mask(decision, by_id, excepted_fps)
 
         event = self.record(
@@ -357,6 +369,140 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
             decision = escalate(decision, Action.REVIEW, f"UEBA_HIGH_RISK_USER:risk={ueba['user_risk']}")
         return decision, ueba
 
+    def _behavioral_advisory(self, decision, features: dict, ueba: dict | None):
+        """Behavioural AI: tenant-aware CASB, HR/IAM/EDR context, peer
+        groups and the explainable risk model. Escalates only, capped by the
+        rollout phase; the one relaxation is an approved, scoped and
+        expiring tuning exception for low-sensitivity WARN-or-lower cases."""
+        cfg = self.cfg.behavioral_ai
+        if not cfg.enabled:
+            return decision, None
+        plan = self.behavioral.assess({**features, "findings": features.get("findings") or []}, ueba)
+        if not plan:
+            return decision, None
+        pre = decision.action.value
+        relaxed = None
+        if plan.get("relax") and Action.ALERT.rank <= decision.action.rank <= Action.WARN.rank and not any(
+                a["target"] in ("block", "review") for a in plan["actions"]):
+            relaxed = plan["relax"]["id"]
+            decision = Decision(Action.ALERT, decision.reason_codes + [plan["relax"]["reason"]], decision.findings,
+                                decision.to_mask)
+        for a in plan["actions"]:
+            decision = escalate(decision, Action(a["target"]), a["reason"])
+        summary = {k: plan.get(k) for k in ("score", "level", "would_level", "components", "explanation",
+                                            "indicators", "high_confidence", "phase", "model_version", "tenant",
+                                            "casb", "context", "edr", "peer", "justification_points",
+                                            "evasion", "graph", "lineage", "session", "session_action") if k in plan}
+        summary["pre_action"] = pre
+        summary["applied"] = [a["reason"] for a in plan["actions"]]
+        if relaxed:
+            summary["tuning_exception"] = relaxed
+        return decision, summary
+
+    def _intel_features(self, norm, extra, decision, request_id: str) -> dict:
+        """Worker-side content signals for the security intelligence layer:
+        scores, indicator names, hashes and MinHash signatures only."""
+        cfg = self.cfg.behavioral_ai
+        if not cfg.enabled:
+            return {}
+        out: dict = {"request_id": request_id}
+        try:
+            from src.dual import evasion, lineage
+            ex = extra or {}
+            if cfg.evasion.enabled:
+                texts = [s.text for s in norm.segments if getattr(s, "text", "")][:200]
+                sig = evasion.content_signals(texts, getattr(norm, "images", None), ex.get("app_category") or "",
+                                              ex.get("activity") or "", [c.summary() for c in decision.findings],
+                                              cfg.evasion)
+                if sig:
+                    out["evasion"] = sig
+            if cfg.lineage.enabled and getattr(norm, "files", None):
+                out["file_sigs"] = lineage.file_signatures(norm)
+        except Exception:
+            logger.exception("intelligence feature extraction failed")
+        return out
+
+    def _redact(self, decision, extra: dict, by_id: dict, policy):
+        """Dynamic redaction micro-action: sensitive values in a prompt or
+        form to a configured app category are masked and the rest is sent.
+        When a value cannot be masked safely the configured fallback applies
+        (justify / approval / block). Monitor phase records it only."""
+        mcfg = self.cfg.behavioral_ai.microactions
+        b = extra.get("behavioral") or {}
+        if not (mcfg.enabled and "redact" in mcfg.auto_allowed and decision.findings
+                and decision.action.rank < Action.MASK.rank
+                and (extra.get("app_category") or "") in mcfg.redact_categories):
+            return decision, extra
+        targets = [c for c in decision.findings if c.severity >= policy.min_severity]
+        if not targets:
+            return decision, extra
+        safe = all(c.start is not None and c.segment_id in by_id and by_id[c.segment_id].maskable for c in targets)
+        types = sorted({t for c in targets for t in c.entity_types})
+        phase = b.get("phase") or "monitor"
+        evidence = {"types": types[:10], "values": len(targets), "destination_category": extra.get("app_category")}
+        if phase == "monitor":
+            rec = {"action": "redact", "mode": "would",
+                   "explanation": f"monitor phase: would redact {len(targets)} value(s) ({', '.join(types[:4])})"
+                                  if safe else f"monitor phase: would apply {mcfg.redaction_fallback} (not maskable)",
+                   "evidence": evidence}
+        elif safe:
+            decision = Decision(Action.MASK, decision.reason_codes + [f"MICROACTION_REDACT:{'+'.join(types[:4])}"],
+                                decision.findings, targets)
+            rec = {"action": "redact", "mode": "applied", "evidence": evidence,
+                   "explanation": f"redacted {len(targets)} sensitive value(s) ({', '.join(types[:4])}); the rest of "
+                                  "the request was sent and the user was notified"}
+        else:
+            target = Action(mcfg.redaction_fallback)
+            decision = escalate(decision, target, f"MICROACTION_REDACT_UNSAFE:{target.value}")
+            rec = {"action": "justify" if target == Action.WARN else "redact", "mode": "applied", "evidence": evidence,
+                   "explanation": f"values could not be masked safely in this format: {target.value} instead"}
+        return decision, {**extra, "microactions": (extra.get("microactions") or []) + [rec]}
+
+    def _download_intel(self, norm, body: bytes, extra: dict, identity, client: str, destination: str,
+                        sensitivity: int) -> dict:
+        """Response side: session gate, provenance and a watermark reference
+        for a downloaded document. Never raises."""
+        cfg = self.cfg.behavioral_ai
+        if not (cfg.enabled and body and (extra or {}).get("activity") == "download"):
+            return {}
+        try:
+            import hashlib
+            from src.dual import discovery, ueba as ueba_mod
+            from src.dual.recording import user_key
+            name = str((extra or {}).get("download_name") or "")[:200]
+            text = "\n".join(s.text for s in norm.segments if getattr(s, "text", ""))[:50000]
+            f = ueba_mod.features({**extra, "destination": destination, "direction": "request"})
+            meta = {"user_key": user_key(identity, client), "host": destination, "name": name,
+                    "external": ueba_mod.is_external(f, tuple(self.cfg.smtp.internal_domains)),
+                    "files": [{"name": name, "sha256": hashlib.sha256(body).hexdigest(), "size": len(body),
+                               "sig": discovery.minhash(text) if text else None}],
+                    "sensitivity": sensitivity, "labels": (extra or {}).get("labels"), "ts": time.time()}
+            return self.behavioral.on_download(meta) or {}
+        except Exception:
+            logger.exception("download intelligence failed")
+            return {}
+
+    def _discover(self, norm, extra, ukey, destination, decision) -> None:
+        """Shadow data discovery: candidate project names / marked terms and
+        a document signature from outbound content (no raw values leave)."""
+        cfg = self.cfg.behavioral_ai
+        if not (cfg.enabled and cfg.discovery.enabled):
+            return
+        try:
+            from src.dual import discovery, ueba as ueba_mod
+            ex = extra or {}
+            f = ueba_mod.features({**ex, "destination": destination, "direction": "request"})
+            if not ueba_mod.is_external(f, tuple(self.cfg.smtp.internal_domains)):
+                return
+            texts = [s.text for s in norm.segments if getattr(s, "text", "")][:50]
+            found = discovery.extract(texts)
+            if not found["terms"] and not found.get("signature"):
+                return
+            self.behavioral.observe_content(found, {
+                "ts": time.time(), "user_key": ukey, "app": ex.get("app") or "", "destination": destination,
+                "external": True, "action": decision.action.value, "event_id": ""})
+        except Exception:
+            logger.exception("shadow data discovery extraction failed")
 
     def _mask(self, decision, by_id, excepted_fps):
         if decision.action != Action.MASK:
@@ -382,7 +528,8 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
         if not (event["enforced"] and decision.action in (Action.WARN, Action.MASK, Action.REVIEW, Action.BLOCK)):
             return
         fp_key = ""
-        if decision.action == Action.WARN and intel["warn_style"] == "confirm":
+        justify = any(r.startswith("RISK_ADAPTIVE:justify") for r in decision.reason_codes)
+        if decision.action == Action.WARN and (intel["warn_style"] == "confirm" or justify):
             fp_key = self.learning.key(client, destination, *sorted(c.fp for c in decision.findings))
             if self.notices.confirmed(fp_key):
                 decision.reason_codes.append("USER_CONFIRMED")
@@ -420,9 +567,7 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
         joined = " | ".join(t for t in out if t)
         return joined[:limit] + ("..." if len(joined) > limit else "")
 
-
     # ------------------------------------------------------------ learning
-
 
     def _must_mask(self, finding) -> bool:
         return self.policy.finding_action(finding.category, [finding.entity_type]).rank >= Action.MASK.rank
@@ -493,9 +638,9 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
                           "Content-Type: application/octet-stream", data))
         if not parts:
             return NormalizedRequest(body_kind="none"), []
-        boundary = b"didlp" + uuid.uuid4().hex.encode()
+        boundary = b"bmdlp" + uuid.uuid4().hex.encode()
         while any(boundary in data for _, data in parts):
-            boundary = b"didlp" + uuid.uuid4().hex.encode()
+            boundary = b"bmdlp" + uuid.uuid4().hex.encode()
         delim = b"--" + boundary
         body = b"".join(delim + b"\r\n" + head.encode("utf-8") + b"\r\n\r\n" + data + b"\r\n"
                         for head, data in parts) + delim + b"--\r\n"
@@ -557,7 +702,7 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
         return cached[1]
 
     def inspect_response(self, norm: NormalizedRequest, request_id: str, destination: str, client: str = "",
-                         extra: dict | None = None, identity: dict | None = None):
+                         extra: dict | None = None, identity: dict | None = None, body: bytes | None = None):
         """Deterministic response check: no model in the response path, so
         it adds no model latency and cannot be prompt-injected by the
         upstream. Returns (action, replacements, event). Synchronous and
@@ -592,6 +737,14 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
                 verify(self.detector, by_id, replacements, originals, Severity.HIGH)
             except MaskingError as e:
                 action, reasons, replacements = Action.BLOCK, reasons + [f"MASKING_FAILED:{e.code}"], {}
+        intel = self._download_intel(norm, body or b"", extra or {}, identity, client, destination,
+                                     60 if correlated else 0) if body else {}
+        gate = intel.get("session")
+        if gate:
+            action, reasons, replacements = Action.BLOCK, reasons + [gate["reason"]], {}
+        if intel:
+            extra = {**(extra or {}), "download_intel": {k: v for k, v in intel.items() if k != "session"}
+                     | ({"session": gate["reason"]} if gate else {})}
         decision = Decision(action, reasons, correlated)
         event = self.record(
             direction="response", request_id=request_id, destination=destination,
@@ -603,5 +756,3 @@ class DualRuntime(RulesAdmin, Recorder, ReviewWorkflow):
         return action, replacements, event
 
     # ------------------------------------------------------------ recording
-
-

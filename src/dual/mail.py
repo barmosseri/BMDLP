@@ -50,7 +50,7 @@ from src.dual.models import Action
 
 logger = logging.getLogger("dual_dlp")
 
-PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"  # nosec B105 - not a credential
 ZIP_NAME = "protected-message.zip"
 
 
@@ -119,7 +119,7 @@ def _part_text(part: EmailMessage) -> str:
         if isinstance(content, str):
             return content
     except Exception:
-        pass
+        logger.debug("Falling back to raw payload decoding for a MIME part", exc_info=True)
     payload = part.get_payload(decode=True) or b""
     return payload.decode(part.get_content_charset() or "utf-8", "replace") if isinstance(payload, bytes) else ""
 
@@ -272,7 +272,7 @@ def build_encrypted(parsed: ParsedMail, password: str, subject_clean: bool) -> b
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
     msg["Message-ID"] = make_msgid(domain=domain_of(parsed.sender) or None)
-    msg["X-IAI-DLP"] = "encrypted"
+    msg["X-BMDLP"] = "encrypted"
     msg.set_content(text)
     msg.add_attachment(encrypted_zip(parsed, password), maintype="application", subtype="zip", filename=ZIP_NAME)
     return msg.as_bytes()
@@ -309,7 +309,7 @@ def apply_masks(parsed: ParsedMail, masked: dict[int, str], subject_masked: str 
     if subject_masked is not None:
         del parsed.message["Subject"]
         parsed.message["Subject"] = subject_masked
-    parsed.message["X-IAI-DLP"] = "masked"
+    parsed.message["X-BMDLP"] = "masked"
     return parsed.message.as_bytes(policy=email_policy.SMTP)
 
 
@@ -387,12 +387,12 @@ def mx_hosts(domain: str) -> list[str]:
         if hosts == [""]:  # null MX (RFC 7505): the domain accepts no mail
             raise LookupError(f"{domain} does not accept mail")
         return hosts
-    except dns.resolver.NXDOMAIN:
-        raise LookupError(f"domain {domain} does not exist")
+    except dns.resolver.NXDOMAIN as exc:
+        raise LookupError(f"domain {domain} does not exist") from exc
     except dns.resolver.NoAnswer:
         return [domain]
     except dns.exception.DNSException as e:
-        raise TimeoutError(f"DNS lookup for {domain} failed: {type(e).__name__}")
+        raise TimeoutError(f"DNS lookup for {domain} failed: {type(e).__name__}") from e
 
 
 class NextHop:
@@ -484,7 +484,7 @@ class DeliveryQueue:
     def start(self) -> None:
         if self._thread is None or not self._thread.is_alive():
             self._stop.clear()
-            self._thread = threading.Thread(target=self._loop, name="didlp-mail-delivery", daemon=True)
+            self._thread = threading.Thread(target=self._loop, name="bmdlp-mail-delivery", daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
@@ -571,8 +571,8 @@ def check_config(cfg) -> None:
     for net in cfg.allowed_networks:
         try:
             networks.append(ipaddress.ip_network(net, strict=False))
-        except ValueError:
-            raise RelayConfigError(f"dual.smtp.allowed_networks: {net!r} is not an address or network")
+        except ValueError as exc:
+            raise RelayConfigError(f"dual.smtp.allowed_networks: {net!r} is not an address or network") from exc
     if any(n.prefixlen == 0 for n in networks) and not auth:
         raise RelayConfigError(
             "dual.smtp.allowed_networks allows every address and no login is required: this would be an open relay")
@@ -664,14 +664,16 @@ class MailRelay:
         from aiosmtpd.controller import Controller
 
         tls = self._tls_context()
+        # aiosmtpd binds every interface for an empty hostname.
+        hostname = "" if self.cfg.host in ("0.0.0.0", "::") else self.cfg.host  # nosec B104
         self.controller = Controller(
-            _Handler(self), hostname="" if self.cfg.host in ("0.0.0.0", "::") else self.cfg.host, port=self.cfg.port,
+            _Handler(self), hostname=hostname, port=self.cfg.port,
             server_hostname=socket.getfqdn(), ready_timeout=10,
             tls_context=tls, require_starttls=False,
             authenticator=self._authenticate if self.cfg.auth_username else None,
             auth_required=False, auth_require_tls=bool(tls),
             data_size_limit=self.cfg.max_message_size, decode_data=False,
-            ident="IAI ITC DLP mail relay",
+            ident="BMDLP mail relay",
         )
         self.controller.start()
         self.queue.start()
@@ -682,7 +684,7 @@ class MailRelay:
             try:
                 self.controller.stop()
             except Exception:
-                pass
+                logger.debug("SMTP controller stop failed", exc_info=True)
             self.controller = None
         self.queue.stop()
 

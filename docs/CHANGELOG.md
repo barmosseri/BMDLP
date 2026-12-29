@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Security intelligence (see [concepts/security-intelligence.md](concepts/security-intelligence.md)):
+  - adversarial evasion detection: low-and-slow aggregation, entropy and obfuscation, steganography indicators,
+    GenAI prompt intent
+  - organisational knowledge graph with collaboration mapping and approval-gated partner verification
+  - data lineage and provenance
+  - autonomous micro-actions: dynamic redaction, watermarking and trace, restricted sessions and browser
+    isolation, with safeguards
+  - predictive forecasts, what-if policy simulation and comparison, and shadow policies
+  - new `/api/context/{crm|email|collaboration|identity|repository}` feeds and three dashboard tabs
+- Behavioral AI:
+  - HR, IAM and EDR context ingestion
+  - peer-group analytics
+  - tenant-aware CASB
+  - an explainable risk-adaptive model with monitor, coach and enforce phases
+  - justification analysis
+  - an AI Security Copilot
+  - approval-gated policy tuning, shadow data discovery and model calibration
+
+  See [concepts/behavioral-ai.md](concepts/behavioral-ai.md).
 - The rules engine and the AI engine now sync both ways: the AI double-checks rule-only hits, and values the AI
   keeps finding become rule detections once an analyst approves them.
 - Exact Data Matching, document fingerprinting and intellectual property detection (markings, patents, source
@@ -32,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dual_strict` no longer sends body-less requests to non-GenAI sites (page loads, images, scripts) to the AI
   engine; the rules check them. Every page load used to need the model, so a rate-limited model blocked
   all browsing.
+- Large web pages with long minified scripts (the YouTube watch page) stalled a proxy worker for minutes: the
+  percent, HTML-entity and escape decoders used `\S*marker\S*` regexes that backtrack quadratically over long
+  runs without whitespace. While stalled, every other request on that worker timed out and was blocked
+  (`ENGINE_FAILURE:dlp:timeout`). Tokens are now split first and searched once, so decoding is linear.
+- The response check blocked YouTube pages (502) and masked parts of news pages, which broke them: public client
+  API keys, signed video URLs, player tokens and timestamps read as credentials and card numbers. The new
+  `dual.response_scope` defaults to `genai`, so only GenAI apps and file downloads are checked; `all` keeps the
+  old behaviour. Responses that aren't checked no longer fail the size limit either.
 
 ## [4.0.3] - 2026-10-31
 

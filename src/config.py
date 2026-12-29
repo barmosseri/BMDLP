@@ -33,7 +33,7 @@ class VaultConfig(BaseModel):
     # incrementing the failure count that would open the breaker.
     timeout: float = Field(10.0, gt=0)
     token: Optional[str] = None
-    path: str = "aidlp/terms"
+    path: str = "bmdlp/terms"
 
 
 class SecretsProviderConfig(BaseModel):
@@ -72,7 +72,7 @@ class DLPConfig(BaseModel):
     # which the proxy turns into a fail-closed 500 rather than a hang.
     ml_timeout: float = 30.0
     # How often the background poller re-reads the term source, in seconds.
-    # Applies to the file provider as well as Vault, so `aidlp add-term`
+    # Applies to the file provider as well as Vault, so `bmdlp add-term`
     # reaches a running proxy without a restart.
     reload_interval: float = 60.0
     # When only the ML stage times out, forward with static-keyword redaction
@@ -236,7 +236,7 @@ class GemmaConfig(BaseModel):
     base_url: str = "http://127.0.0.1:11434/v1"
     model: str = "gemma4"
     # Prefer setting this from the dashboard (stored encrypted) or via
-    # AIDLP_DUAL__GEMMA__API_KEY; never commit it to config.yaml.
+    # BMDLP_DUAL__GEMMA__API_KEY; never commit it to config.yaml.
     api_key: Optional[str] = None
     timeout: float = 30.0
     max_concurrency: int = 4
@@ -650,6 +650,11 @@ class IdentityConfig(BaseModel):
     local_users: List[LocalIdentityUser] = Field(default_factory=list)
     ldap: LdapIdentityConfig = Field(default_factory=LdapIdentityConfig)
     oidc: OidcIdentityConfig = Field(default_factory=OidcIdentityConfig)
+    # The proxy listener and the portal are plain HTTP, so Basic proxy auth
+    # and the portal password form would send directory passwords in clear
+    # text. On a non-loopback bind they are turned off unless this is set
+    # (e.g. the network path is already encrypted). Prefer portal_login: [oidc].
+    allow_cleartext_credentials: bool = False
 
 
 class UebaConfig(BaseModel):
@@ -710,6 +715,400 @@ _ACTIVITY_NAMES = ("view", "download", "upload", "edit", "share", "send_message"
 _ACTIVITY_ACTIONS = ("inspect", "allow", "alert", "block")
 
 
+# ---------------------------------------------------------------- behavioral AI
+
+def _default_lifecycle() -> Dict[str, Dict[str, float]]:
+    # Transparent, policy-controlled risk adjustments for authorised HR / IAM
+    # lifecycle events: points added to the user's contextual risk, for days.
+    return {
+        "offboarding": {"points": 20, "days": 45},
+        "terminated": {"points": 30, "days": 30},
+        "department_change": {"points": 8, "days": 30},
+        "role_change": {"points": 8, "days": 30},
+        "privilege_grant": {"points": 8, "days": 14},
+        "account_disabled": {"points": 30, "days": 7},
+        "risky_signin": {"points": 10, "days": 3},
+    }
+
+
+class ContextIngestConfig(BaseModel):
+    """HR (Workday, SAP SuccessFactors), IAM / IdP (Entra ID, Okta) and EDR
+    (Defender, CrowdStrike, SentinelOne) context pushed to
+    POST /api/context/{source} on the dashboard (src/dual/context.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # Bearer tokens accepted by the ingestion API (prefer env / Vault); a
+    # request may instead be signed: X-BMDLP-Timestamp + X-BMDLP-Signature:
+    # sha256=HMAC(hmac_secret, timestamp + "." + body).
+    api_tokens: List[str] = Field(default_factory=list)
+    hmac_secret: str = ""
+    # Validation: events older than max_age_days or more than max_skew_seconds
+    # in the future are rejected; so are replays of a signed request.
+    max_age_days: int = Field(default=30, ge=1, le=365)
+    max_skew_seconds: int = Field(default=300, ge=10, le=3600)
+    max_batch: int = Field(default=1000, ge=1, le=10000)
+    lifecycle_adjustments: Dict[str, Dict[str, float]] = Field(default_factory=_default_lifecycle)
+    max_context_points: int = Field(default=40, ge=0, le=100)
+    # EDR -> proxy correlation: endpoint preparation (archive, mass copy,
+    # staging, removable media) followed by an external transfer within this window.
+    edr_window_minutes: int = Field(default=180, ge=5, le=10080)
+    edr_sequence_points: int = Field(default=30, ge=0, le=100)
+    edr_retention_days: int = Field(default=14, ge=1, le=365)
+
+
+class PeerAnalyticsConfig(BaseModel):
+    """Second UEBA layer: peer groups by department, job family and access
+    profile; rarity of what a user does among their peers (src/dual/peers.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    window_days: int = Field(default=45, ge=7, le=180)
+    min_group_size: int = Field(default=5, ge=2, le=1000)
+    # A feature (destination, app activity, tenant kind, data-class flow) used
+    # by fewer than this share of the peer group is "rare for the peers".
+    rarity_threshold: float = Field(default=0.1, ge=0.0, le=0.5)
+    rare_points: int = Field(default=20, ge=0, le=100)
+    # Users whose group memberships overlap at least this much (Jaccard) form
+    # an access-profile cluster when department / job family groups are too small.
+    access_jaccard: float = Field(default=0.5, ge=0.1, le=1.0)
+
+
+class TenantRestrictionConfig(BaseModel):
+    """Vendor tenant-restriction headers the proxy adds to decrypted requests."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    microsoft_tenants: List[str] = Field(default_factory=list)  # Restrict-Access-To-Tenants
+    microsoft_context: str = ""  # Restrict-Access-Context (directory id)
+    google_domains: List[str] = Field(default_factory=list)  # X-GoogApps-Allowed-Domains
+    slack_workspaces: List[str] = Field(default_factory=list)  # X-Slack-Allowed-Workspaces
+    slack_requester: str = ""  # X-Slack-Allowed-Workspaces-Requester
+    dropbox_team_ids: List[str] = Field(default_factory=list)  # X-Dropbox-allowed-Team-Ids
+    # Extra [{"host_suffix": ".example.com", "header": "X-Foo", "value": "bar"}]
+    extra: List[Dict[str, str]] = Field(default_factory=list)
+
+
+class CasbConfig(BaseModel):
+    """Tenant-aware cloud control (src/dual/tenants.py): corporate vs personal
+    vs other-organisation accounts, with a policy per activity."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # provider -> corporate tenant ids (glob ok), e.g. github: [acme-corp],
+    # microsoft: [acme], google: [acme.com], slack: [acme], atlassian: [acme]
+    corporate_tenants: Dict[str, List[str]] = Field(default_factory=dict)
+    # tenant kind -> activity -> allow | alert | warn | block (escalation only;
+    # corporate tenants keep the normal DLP policy).
+    policy: Dict[str, Dict[str, str]] = Field(default_factory=lambda: {
+        "personal": {"upload": "block", "share": "block", "edit": "warn", "prompt": "warn", "login": "alert"},
+        "external": {"upload": "warn", "share": "warn", "edit": "alert"},
+    })
+    # host suffix -> request header carrying a tenant / workspace id, if present.
+    tenant_headers: Dict[str, str] = Field(default_factory=dict)
+    restrictions: TenantRestrictionConfig = Field(default_factory=TenantRestrictionConfig)
+
+    @field_validator("policy")
+    @classmethod
+    def _policy(cls, v: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, str]]:
+        out: Dict[str, Dict[str, str]] = {}
+        for kind, rules in v.items():
+            if kind not in ("personal", "external", "unknown", "corporate"):
+                raise ValueError(f"casb.policy: unknown tenant kind {kind!r}")
+            clean = {}
+            for activity, action in (rules or {}).items():
+                activity, action = str(activity).lower(), str(action).lower()
+                if activity not in _ACTIVITY_NAMES and activity != "*":
+                    raise ValueError(f"casb.policy.{kind}: unknown activity {activity!r}")
+                if action not in ("allow", "alert", "warn", "block"):
+                    raise ValueError(f"casb.policy.{kind}.{activity}: must be allow, alert, warn or block")
+                clean[activity] = action
+            out[kind] = clean
+        return out
+
+
+class RiskAdaptiveConfig(BaseModel):
+    """Combined, explainable risk -> response ladder (src/dual/risk_adaptive.py).
+    Weights and thresholds are the *initial* model version; the governed model
+    registry (dashboard) may replace them after approval."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # Gradual rollout: monitor (record, silent alerts only), coach (notify /
+    # ask for justification, block only high-confidence) or enforce.
+    phase: Literal["monitor", "coach", "enforce"] = "monitor"
+    weights: Dict[str, float] = Field(default_factory=lambda: {
+        "user": 0.15, "sensitivity": 0.25, "destination": 0.15, "activity": 0.10,
+        "deviation": 0.20, "context": 0.15,
+    })
+    silent_alert: int = Field(default=35, ge=1, le=100)
+    coach: int = Field(default=50, ge=1, le=100)
+    justify: int = Field(default=65, ge=1, le=100)
+    block: int = Field(default=85, ge=1, le=100)
+    # Blocking needs this many independent elevated risk indicators (>= 50),
+    # so a statistical deviation alone never blocks.
+    min_indicators_to_block: int = Field(default=2, ge=1, le=6)
+    # Escalate only when a behavioural / contextual component (user, deviation,
+    # context, destination tenant) is elevated: content alone is the DLP policy's job.
+    min_behavioral_component: int = Field(default=40, ge=0, le=100)
+    coach_allows_high_confidence_block: bool = True
+    coaching_followup_days: int = Field(default=7, ge=1, le=90)
+
+
+class JustificationConfig(BaseModel):
+    """NLP quality analysis of user justifications (src/dual/justification.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    min_chars: int = Field(default=12, ge=1, le=200)
+    extra_generic_phrases: List[str] = Field(default_factory=list)
+    # Bounded risk signal: insufficient adds up to max_risk_delta points for
+    # signal_days; a verifiable, consistent one removes up to max_credit.
+    max_risk_delta: int = Field(default=15, ge=0, le=50)
+    max_credit: int = Field(default=10, ge=0, le=50)
+    signal_days: int = Field(default=7, ge=1, le=90)
+    # What an insufficient justification on a held warning does: "review"
+    # (not confirmed; an exception request goes to the SOC) or "record".
+    insufficient_action: Literal["review", "record"] = "review"
+
+
+class CopilotConfig(BaseModel):
+    """AI Security Copilot: correlated incident timelines and narratives."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    window_hours: float = Field(default=24.0, ge=1.0, le=720.0)
+    max_events: int = Field(default=300, ge=10, le=5000)
+    # Optional LLM rewrite of the deterministic narrative (pseudonymised
+    # metadata only; every cited reference is validated).
+    llm_narrative: bool = True
+
+
+class TuningConfig(BaseModel):
+    """Policy tuning recommendations (never applied without approval)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    min_events: int = Field(default=10, ge=3, le=10000)
+    # Wilson lower bound of the benign share needed to recommend an exception.
+    min_benign_lower_bound: float = Field(default=0.6, ge=0.3, le=0.99)
+    exception_days: int = Field(default=90, ge=1, le=3650)
+    require_distinct_approver: bool = False  # four-eyes: proposer != approver
+
+
+class DiscoveryConfig(BaseModel):
+    """Shadow data discovery (src/dual/discovery.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    min_occurrences: int = Field(default=5, ge=2, le=10000)
+    min_users: int = Field(default=2, ge=1, le=1000)
+    max_terms: int = Field(default=5000, ge=100, le=100000)
+    retention_days: int = Field(default=60, ge=7, le=365)
+    # Near-duplicate documents (MinHash Jaccard) form a collection.
+    similarity: float = Field(default=0.6, ge=0.3, le=0.95)
+    ignore_terms: List[str] = Field(default_factory=list)
+
+
+class ModelGovernanceConfig(BaseModel):
+    """Closed-loop calibration and versioned risk models (src/dual/modelgov.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_labels: int = Field(default=20, ge=5, le=100000)
+    max_versions: int = Field(default=30, ge=2, le=500)
+    # Candidate weights stay within [1/max_step, max_step] x the current ones.
+    max_step: float = Field(default=2.0, ge=1.1, le=10.0)
+    target_precision: float = Field(default=0.9, ge=0.5, le=1.0)
+    # Bias check: ratio of benign-case flag rates across departments.
+    bias_ratio: float = Field(default=2.0, ge=1.1, le=20.0)
+    require_distinct_approver: bool = False
+
+
+class EvasionConfig(BaseModel):
+    """Adversarial evasion detection (src/dual/evasion.py). Every signal is
+    corroborating context for the risk model, never a verdict on its own."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    obfuscation: bool = True  # entropy, encodings that decode to text, invisible characters, chunking
+    steganography: bool = True  # trailers, embedded archives, oversized metadata, LSB uniformity
+    prompt_intent: bool = True  # GenAI prompt purpose analysis
+    # Most points content signals may add to the "context" risk component.
+    max_context_points: int = Field(default=40, ge=0, le=100)
+    low_and_slow: bool = True
+    window_days: int = Field(default=30, ge=1, le=180)
+    # A transfer with at most this many sensitive records is "small".
+    per_request_threshold: int = Field(default=5, ge=1, le=1000)
+    min_records: int = Field(default=20, ge=2, le=100000)  # cumulative distinct records to score
+    min_transfers: int = Field(default=4, ge=2, le=10000)
+    max_points: int = Field(default=60, ge=0, le=100)  # cap on the "deviation" contribution
+    max_transfers: int = Field(default=500, ge=50, le=10000)  # per user, in the window
+    max_users: int = Field(default=20000, ge=100, le=1000000)
+
+
+class KnowledgeGraphConfig(BaseModel):
+    """Organisational knowledge graph and collaboration mapping
+    (src/dual/knowledge_graph.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # A relationship learned from traffic needs this many allowed transfers
+    # spread over at least min_days before it counts (resists poisoning by
+    # a burst of benign traffic just before an exfiltration).
+    min_interactions: int = Field(default=3, ge=1, le=1000)
+    min_days: float = Field(default=7.0, ge=0.0, le=365.0)
+    user_credit: int = Field(default=15, ge=0, le=50)
+    department_credit: int = Field(default=10, ge=0, le=50)
+    partner_credit: int = Field(default=20, ge=0, le=50)  # verified customer / supplier / partner
+    max_credit: int = Field(default=25, ge=0, le=50)
+    # Relationships seen only in proxy traffic earn this share of the credit;
+    # authoritative sources (CRM, email security, an approved proposal) earn all of it.
+    observed_credit_factor: float = Field(default=0.5, ge=0.0, le=1.0)
+    new_destination_points: int = Field(default=25, ge=0, le=100)  # first-seen organisation + sensitive data
+    rejected_points: int = Field(default=40, ge=0, le=100)  # a relationship an analyst rejected
+    candidate_min_users: int = Field(default=2, ge=1, le=1000)
+    candidate_min_events: int = Field(default=5, ge=1, le=100000)
+    require_distinct_approver: bool = False
+    max_nodes: int = Field(default=50000, ge=1000, le=2000000)
+    max_edges: int = Field(default=200000, ge=1000, le=5000000)
+
+
+def _default_origins() -> Dict[str, str]:
+    return {
+        "*.salesforce.com": "crm", "*.force.com": "crm", "*.hubspot.com": "crm", "*.dynamics.com": "crm",
+        "*.zoho.com": "crm", "*.myworkday.com": "hr", "*.workday.com": "hr", "*.bamboohr.com": "hr",
+        "*.successfactors.com": "hr", "*.adp.com": "hr", "*.netsuite.com": "finance", "*.sap.com": "finance",
+        "*.oraclecloud.com": "finance", "*.quickbooks.intuit.com": "finance", "*.xero.com": "finance",
+        "github.com": "source_code", "*.github.com": "source_code", "gitlab.com": "source_code",
+        "bitbucket.org": "source_code", "*.sharepoint.com": "document_repo", "*.box.com": "document_repo",
+        "drive.google.com": "document_repo", "docs.google.com": "document_repo", "*.atlassian.net": "document_repo",
+    }
+
+
+class LineageConfig(BaseModel):
+    """Data lineage and provenance (src/dual/lineage.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # Host glob -> origin system (crm, hr, finance, source_code, document_repo
+    # or any name). Downloads from these hosts start a provenance record.
+    origins: Dict[str, str] = Field(default_factory=_default_origins)
+    origin_points: Dict[str, int] = Field(default_factory=lambda: {
+        "crm": 25, "hr": 30, "finance": 25, "source_code": 30, "document_repo": 10})
+    similarity: float = Field(default=0.7, ge=0.3, le=0.99)  # MinHash match for a modified copy
+    transformed_points: int = Field(default=10, ge=0, le=50)  # renamed / modified / converted before transfer
+    max_documents: int = Field(default=20000, ge=100, le=1000000)
+    max_events_per_document: int = Field(default=50, ge=5, le=1000)
+    retention_days: int = Field(default=180, ge=7, le=3650)
+
+
+class MicroActionsConfig(BaseModel):
+    """Autonomous micro-actions (src/dual/microactions.py): proportionate,
+    reversible interventions instead of allow / block."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    # Actions the platform may take without a person. Only low and medium
+    # impact, reversible actions can be listed; anything else always waits
+    # for an analyst (see microactions.CATALOGUE).
+    auto_allowed: List[Literal["notify", "redact", "watermark", "justify", "restrict_session", "isolate"]] = Field(
+        default_factory=lambda: ["notify", "redact", "watermark", "justify", "restrict_session"])
+    # Dynamic redaction of maskable sensitive values in prompts to these
+    # app categories; when a value cannot be masked safely, the fallback.
+    redact_categories: List[str] = Field(default_factory=lambda: ["genai"])
+    redaction_fallback: Literal["warn", "review", "block"] = "warn"
+    # Restricted session / browser isolation thresholds (risk score 0..100).
+    restrict_score: int = Field(default=70, ge=1, le=100)
+    isolate_score: int = Field(default=85, ge=1, le=100)
+    # Independent indicator families required before any session restriction.
+    min_indicator_families: int = Field(default=2, ge=1, le=6)
+    restrict_minutes: int = Field(default=60, ge=5, le=1440)
+    max_restrict_minutes: int = Field(default=480, ge=5, le=10080)
+    restrictions: List[Literal["upload", "download", "clipboard", "unapproved_destinations"]] = Field(
+        default_factory=lambda: ["upload", "clipboard", "unapproved_destinations"])
+    # Remote browser isolation: an isolated user's navigation to an
+    # unapproved destination is redirected here ({url} is the original URL).
+    rbi_url: str = ""
+    # Destinations (host globs) an isolated / restricted user always reaches.
+    approved_destinations: List[str] = Field(default_factory=list)
+    # Safeguards.
+    max_actions_per_user_hour: int = Field(default=20, ge=1, le=10000)
+    max_new_restrictions_per_hour: int = Field(default=25, ge=1, le=100000)  # circuit breaker
+    # Watermarking (src/dual/watermark.py).
+    watermark_downloads: bool = True
+    watermark_uploads: bool = False
+    watermark_visible: bool = False
+    watermark_min_sensitivity: int = Field(default=40, ge=0, le=100)
+    require_distinct_approver: bool = False
+
+
+def _default_service_kinds() -> Dict[str, List[str]]:
+    return {
+        "translation": ["deepl.com", "*.deepl.com", "translate.google.com", "*.translate.goog", "papago.naver.com",
+                        "*.reverso.net", "translate.yandex.com", "*.systran.net"],
+        "file_conversion": ["*.ilovepdf.com", "*.smallpdf.com", "*.zamzar.com", "*.cloudconvert.com",
+                            "*.pdf2go.com"],
+        "paste_sites": ["pastebin.com", "*.pastebin.com", "paste.ee", "hastebin.com", "ghostbin.com", "rentry.co"],
+        "personal_storage": ["*.wetransfer.com", "*.mega.nz", "mega.nz", "*.mediafire.com", "*.sendspace.com"],
+    }
+
+
+class PredictiveConfig(BaseModel):
+    """Predictive risk intelligence and policy simulation (src/dual/predictive.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    weeks: int = Field(default=12, ge=4, le=104)  # weekly history kept
+    min_weeks: int = Field(default=4, ge=3, le=52)  # history needed before forecasting
+    min_growth: float = Field(default=0.5, ge=0.1, le=10.0)  # +50 % projected vs the recent average
+    min_events: int = Field(default=5, ge=1, le=100000)
+    horizon_weeks: int = Field(default=4, ge=1, le=26)
+    service_kinds: Dict[str, List[str]] = Field(default_factory=_default_service_kinds)
+    # Compact labelled history used for what-if simulation.
+    max_corpus: int = Field(default=50000, ge=1000, le=1000000)
+    max_shadow_policies: int = Field(default=10, ge=1, le=100)
+
+
+class BehavioralAIConfig(BaseModel):
+    """Behavioural AI layer on top of DLP + UEBA (src/dual/behavioral_ai.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    context: ContextIngestConfig = Field(default_factory=ContextIngestConfig)
+    peers: PeerAnalyticsConfig = Field(default_factory=PeerAnalyticsConfig)
+    casb: CasbConfig = Field(default_factory=CasbConfig)
+    risk: RiskAdaptiveConfig = Field(default_factory=RiskAdaptiveConfig)
+    justification: JustificationConfig = Field(default_factory=JustificationConfig)
+    copilot: CopilotConfig = Field(default_factory=CopilotConfig)
+    tuning: TuningConfig = Field(default_factory=TuningConfig)
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
+    models: ModelGovernanceConfig = Field(default_factory=ModelGovernanceConfig)
+    evasion: EvasionConfig = Field(default_factory=EvasionConfig)
+    graph: KnowledgeGraphConfig = Field(default_factory=KnowledgeGraphConfig)
+    lineage: LineageConfig = Field(default_factory=LineageConfig)
+    microactions: MicroActionsConfig = Field(default_factory=MicroActionsConfig)
+    predictive: PredictiveConfig = Field(default_factory=PredictiveConfig)
+    # Dashboard roles for the behavioural pages: username -> admin |
+    # soc_analyst | auditor. Unlisted users are admins (single-admin installs).
+    roles: Dict[str, Literal["admin", "soc_analyst", "auditor"]] = Field(default_factory=dict)
+
+
 class DualConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -728,6 +1127,10 @@ class DualConfig(BaseModel):
     presidio_ignore: List[str] = Field(default_factory=lambda: ["DATE_TIME", "NRP", "URL"])
     # Deterministic check of upstream responses: mask, block or off.
     response_policy: Literal["mask", "block", "off"] = "mask"
+    # Which responses get that check. genai: GenAI apps and file downloads
+    # (ordinary web pages are full of public API keys, tokens and long ids).
+    # all: every response.
+    response_scope: Literal["genai", "all"] = "genai"
     gemma: GemmaConfig = Field(default_factory=GemmaConfig)
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
     intelligence: IntelligenceConfig = Field(default_factory=IntelligenceConfig)
@@ -741,8 +1144,10 @@ class DualConfig(BaseModel):
     # when set, overrides this for engine failures.
     failure_mode: Literal["fail_closed", "fail_open"] = "fail_closed"
     genai: GenAIConfig = Field(default_factory=GenAIConfig)
-    # Per app category, per activity: inspect (normal DLP), allow (forward
-    # without enforcing findings), alert (inspect and alert at least) or
+    # Per app category, per activity: inspect (normal DLP), allow (waive
+    # alert/warn outcomes; findings that mask or block are still enforced,
+    # since the activity is derived from the client's request), alert
+    # (inspect and alert at least) or
     # block (ACTIVITY_<NAME>_BLOCKED). Category "*" applies to every category.
     # e.g. {cloud_storage: {upload: inspect, share: alert}, file_sharing: {upload: block}}
     activity_policy: Dict[str, Dict[str, str]] = Field(default_factory=dict)
@@ -793,6 +1198,7 @@ class DualConfig(BaseModel):
     at_rest: AtRestConfig = Field(default_factory=AtRestConfig)
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     ueba: UebaConfig = Field(default_factory=UebaConfig)
+    behavioral_ai: BehavioralAIConfig = Field(default_factory=BehavioralAIConfig)
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -806,8 +1212,38 @@ class AppConfig(BaseSettings):
     dual: DualConfig = Field(default_factory=DualConfig)
 
     model_config = SettingsConfigDict(
-        env_nested_delimiter="__", env_prefix="AIDLP_", extra="ignore"
+        env_nested_delimiter="__", env_prefix="BMDLP_", extra="ignore"
     )
+
+    @model_validator(mode="after")
+    def _no_cleartext_directory_passwords(self):
+        """Turn off password sign-in that would cross the network unencrypted
+        (identity.allow_cleartext_credentials opts out)."""
+        ident = self.dual.identity
+        if not ident.enabled or ident.allow_cleartext_credentials or _is_loopback(self.proxy.host):
+            return self
+        dropped = [m for m in ident.portal_login if m in ("local", "ldap")]
+        if ident.proxy_auth == "off" and not dropped:
+            return self
+        logger.critical(
+            "dual.identity: the proxy (%s) and portal are plain HTTP, so directory passwords would cross the "
+            "network in clear text. Disabled proxy_auth=%s and portal password sign-in %s. Use "
+            "portal_login: [oidc], bind to loopback, or set identity.allow_cleartext_credentials: true.",
+            self.proxy.host, ident.proxy_auth, dropped or "[]")
+        ident.proxy_auth = "off"
+        ident.portal_login = [m for m in ident.portal_login if m not in dropped]
+        return self
+
+
+def _is_loopback(host: str) -> bool:
+    import ipaddress
+    host = (host or "").strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class _MappingSource(PydanticBaseSettingsSource):
@@ -815,9 +1251,9 @@ class _MappingSource(PydanticBaseSettingsSource):
 
     The YAML file used to be passed as init keyword arguments, and in
     pydantic-settings those outrank every other source. So config.yaml
-    silently beat the AIDLP_* environment variables that the README
+    silently beat the BMDLP_* environment variables that the README
     promised would win -- quietly undoing, among other things, an
-    AIDLP_PROXY__UPSTREAM_INSECURE=false meant to harden a deployment.
+    BMDLP_PROXY__UPSTREAM_INSECURE=false meant to harden a deployment.
     """
 
     def __init__(self, settings_cls, data: dict):
@@ -860,7 +1296,7 @@ def _read_yaml(config_path: str) -> dict:
 
 
 def find_env_shadowed_keys(raw_config: dict, environ=None) -> list[str]:
-    """List config.yaml keys that an AIDLP_* variable takes precedence over.
+    """List config.yaml keys that an BMDLP_* variable takes precedence over.
 
     Silently winning is how this went unnoticed for so long, in both
     directions. Name the conflicts instead.
@@ -876,7 +1312,7 @@ def find_env_shadowed_keys(raw_config: dict, environ=None) -> list[str]:
             if isinstance(value, dict):
                 walk(value, here)
                 continue
-            var = "AIDLP_" + "__".join(p.upper() for p in here)
+            var = "BMDLP_" + "__".join(p.upper() for p in here)
             if var in environ:
                 shadowed.append(f"{'.'.join(here)} (overridden by {var})")
 
@@ -897,7 +1333,7 @@ def _nested_model(annotation):
 def find_unknown_config_keys(raw_config: dict, model=None, path=()) -> list[str]:
     """List config.yaml keys that map to no field on the model.
 
-    AppConfig keeps extra="ignore" so a stray AIDLP_* variable cannot crash
+    AppConfig keeps extra="ignore" so a stray BMDLP_* variable cannot crash
     startup, but that also means a renamed or misspelled top-level section is
     dropped without a word. Name them instead.
     """

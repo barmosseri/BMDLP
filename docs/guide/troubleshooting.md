@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Common problems when running IAI ITC DLP, and how to fix them.
+Common problems when running BMDLP, and how to fix them.
 
 ::: danger WARNING
 **Never share the private CA certificate (`mitmproxy-ca.pem`) the proxy generates.** Anyone with that key can intercept and decrypt your traffic.

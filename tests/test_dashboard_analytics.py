@@ -118,7 +118,7 @@ def engine():
 
 
 def login(addon, monkeypatch):
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "pw-123456")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "pw-123456")
     ensure_admin(addon.runtime)
     client = TestClient(create_app(addon.runtime))
     client.post("/login", data={"username": "admin", "password": "pw-123456"})
@@ -165,6 +165,7 @@ def test_edm_upload_and_remove(engine, tmp_path, monkeypatch):
     client.post("/rules/edm/remove", data={"csrf": csrf, "name": "customers"}, follow_redirects=False)
     assert not addon.runtime.detection.edm_datasets()
 
+
 def test_today_range_starts_at_local_midnight():
     from src.dual import charts
     midnight = charts.day_start(NOW)
@@ -172,6 +173,7 @@ def test_today_range_starts_at_local_midnight():
     assert (fr["start"], fr["end"], fr["n"]) == (midnight, midnight + 86400, 24)
     events = [ev(ts=midnight - 1), ev(ts=midnight + 1)]
     assert analytics.filter_events(events, analytics.clean_filters({"range": "today"}), NOW) == events[1:]
+
 
 def test_live_fingerprint_changes_with_traffic(engine, tmp_path, monkeypatch):
     addon = make_addon(engine, tmp_path, mode="rules", gemma_enabled=False)

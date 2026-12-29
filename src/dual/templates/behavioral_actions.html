@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}Micro-actions | BMDLP{% endblock %}
+{% macro mode(m) %}<span class="tag{% if m in ('applied', 'approved') %} bad{% elif m in ('restored', 'rejected') %} ok{% endif %}">{{ m }}</span>{% endmacro %}
+{% block body %}
+<div class="head"><h2>Micro-actions</h2><span class="muted">Your role: <b>{{ role }}</b></span></div>
+{% set tab = "actions" %}{% set show_todo = false %}{% include "_behavioral_nav.html" %}
+<p class="lede">Proportionate protective actions instead of allow or block. The platform applies only low-impact, reversible actions it is authorised for; everything else waits for an analyst.</p>
+{% if m.breaker_open %}<div class="warn" role="alert"><b>Safety circuit breaker is open.</b> Too many new restrictions in the last hour, so new ones are recorded as "would" only until the rate drops. Check for a misbehaving rule or model drift.</div>{% endif %}
+
+<div class="kpis">
+<a class="kpi{% if m.pending %} hot{% endif %}" href="#pending"><b>{{ m.pending | length }}</b><span>Waiting for approval</span><small>high-impact or not auto-authorised</small></a>
+<a class="kpi" href="#sessions"><b>{{ m.sessions | length }}</b><span>Restricted sessions</span><small>expire automatically</small></a>
+<a class="kpi" href="#log"><b>{{ m.log | length }}</b><span>Recent actions</span><small>applied, would, restored</small></a>
+<a class="kpi" href="#trace"><b>&#8981;</b><span>Trace a watermark</span><small>who received this document?</small></a>
+</div>
+
+<h3 id="pending">Waiting for approval</h3>
+{% if m.pending %}
+{% for p in m.pending %}
+<div class="card hot">
+<h4>{{ p.action | replace("_", " ") }} for {{ p.user_key }}</h4>
+<p>{{ p.explanation }}</p>
+<p class="muted">Requested by {{ p.requested_by }} {{ p.requested | when }}{% if p.event_id %} &middot; <a href="/events/{{ p.event_id }}">triggering event</a>{% endif %}</p>
+{% if p.evidence %}<details class="help"><summary>Evidence</summary><pre>{{ p.evidence | tojson(indent=1) }}</pre></details>{% endif %}
+{% if role == "admin" %}
+<form method="post" action="/behavioral/actions/{{ p.id }}/approve" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Approval note (optional)" aria-label="Approval note">{% if p.action in ("restrict_session", "isolate") %}<input name="minutes" type="number" min="5" max="{{ cfg.microactions.max_restrict_minutes }}" value="{{ cfg.microactions.restrict_minutes }}" aria-label="Duration in minutes" style="width:7rem">{% endif %}<button>Approve</button></form>
+<form method="post" action="/behavioral/actions/{{ p.id }}/reject" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="note" placeholder="Reason for rejecting" aria-label="Reason for rejecting" required><button class="danger">Reject</button></form>
+{% endif %}
+</div>
+{% endfor %}
+{% else %}<p class="empty">Nothing is waiting.</p>{% endif %}
+
+<h3 id="sessions">Restricted and isolated sessions</h3>
+<details class="help"><summary>How sessions are restricted and restored</summary>
+<p>A session is restricted only when the risk score reaches {{ cfg.microactions.restrict_score }} with at least {{ cfg.microactions.min_indicator_families }} independent indicator families, one of them behavioural. Restrictions: {{ cfg.microactions.restrictions | join(", ") | replace("_", " ") }}. Approved business destinations stay reachable. A restriction ends after {{ cfg.microactions.restrict_minutes }} minutes; it is extended once automatically only while the risk persists, never beyond {{ cfg.microactions.max_restrict_minutes }} minutes, and an administrator can lift it at any time.{% if cfg.microactions.rbi_url %} Isolated users browse unapproved sites through remote browser isolation.{% endif %}</p></details>
+{% if m.sessions %}
+<table><tr><th>User</th><th>Mode</th><th>Restrictions</th><th>Since</th><th>Until</th><th>Why</th>{% if role == "admin" %}<th>Change</th>{% endif %}</tr>
+{% for s in m.sessions %}<tr><td>{{ s.user_key }}</td><td><span class="tag bad">{{ s.mode | replace("_", " ") }}</span>{% if s.auto_extended %}<br><small>extended once</small>{% endif %}</td><td>{{ s.restrictions | join(", ") | replace("_", " ") }}</td><td>{{ s.since | when }}<br><small>by {{ s.actor }}</small></td><td>{{ s.until | when }}</td><td><small>{{ s.reason }}</small>{% if s.event_id %}<br><a href="/events/{{ s.event_id }}">event</a>{% endif %}</td>
+{% if role == "admin" %}<td class="row-actions">
+<form method="post" action="/behavioral/sessions/restore"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="user_key" value="{{ s.user_key }}"><input name="note" placeholder="Reason" aria-label="Reason for restoring" required><button>Restore access</button></form>
+<form method="post" action="/behavioral/sessions/extend"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="user_key" value="{{ s.user_key }}"><input name="minutes" type="number" min="5" value="30" aria-label="Minutes" style="width:6rem"><input name="note" placeholder="Reason" aria-label="Reason for extending" required><button class="quiet">Extend</button></form>
+</td>{% endif %}</tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No session is restricted.</p>{% endif %}
+
+{% if role in ("admin", "soc_analyst") %}
+<h3 id="request">Request an action</h3>
+<p class="muted">For an investigation. The request goes to the approval queue{% if cfg.microactions.require_distinct_approver %} and a different analyst must approve it{% endif %}. High-impact actions are recorded for execution in the owning system (IdP, policy editor).</p>
+<form method="post" action="/behavioral/actions/request" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><select name="action" aria-label="Action">{% for c in m.catalogue %}{% if c.action not in ("notify", "redact", "watermark") %}<option value="{{ c.action }}">{{ c.label }}</option>{% endif %}{% endfor %}</select><input name="user_key" placeholder="User (name or u:key)" aria-label="User" required><input name="explanation" placeholder="Why, with case or ticket reference" aria-label="Explanation" required><button>Request</button></form>
+{% endif %}
+
+<h3 id="trace">Trace a watermark</h3>
+<p class="muted">Downloaded and uploaded documents carry an opaque reference (for example <span class="mono">WM-1a2b...</span>). The reference reveals nothing by itself; only this lookup links it to the transaction. Lookups are audited.</p>
+{% if trace %}
+<div class="card">
+<h4>Watermark {{ trace.ref }}{% if found_in %} found in {{ found_in }}{% endif %}</h4>
+<table class="kv"><tr><th>When</th><td>{{ trace.ts | when }}</td></tr><tr><th>User</th><td>{{ trace.user_key }}</td></tr><tr><th>Direction</th><td>{{ trace.direction }}</td></tr><tr><th>Host</th><td>{{ trace.host }}</td></tr><tr><th>Document</th><td>{{ trace.name }}</td></tr><tr><th>Classification</th><td>{{ trace.classification }}</td></tr><tr><th>Policy</th><td>{{ trace.policy_ref }}</td></tr>
+{% if trace.event_id %}<tr><th>Event</th><td><a href="/events/{{ trace.event_id }}">{{ trace.event_id }}</a></td></tr>{% endif %}
+{% if trace.doc_id %}<tr><th>Lineage</th><td><a href="/behavioral/intelligence?doc={{ trace.doc_id }}#lineage">{{ trace.doc_id }}</a></td></tr>{% endif %}</table>
+</div>
+{% endif %}
+{% if role in ("admin", "soc_analyst") %}
+<form method="post" action="/behavioral/watermark/trace" enctype="multipart/form-data" class="row"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input name="ref" placeholder="WM-... reference" aria-label="Watermark reference"><span class="muted">or</span><input type="file" name="file" aria-label="Document to inspect"><button>Trace</button></form>
+{% else %}<p class="empty">Tracing requires the SOC analyst role.</p>{% endif %}
+
+<h3 id="log">Action log</h3>
+{% if m.log %}
+<table><tr><th>When</th><th>Action</th><th>Mode</th><th>User</th><th>Explanation</th><th>Policy</th><th>By</th></tr>
+{% for r in m.log[:100] %}<tr><td>{{ r.ts | when }}</td><td>{{ r.action | replace("_", " ") }}{% if not r.reversible %} <span class="tag bad">irreversible</span>{% endif %}</td><td>{{ mode(r.mode) }}{% if r.safeguard %}<br><small>{{ r.safeguard | replace("_", " ") }}</small>{% endif %}</td><td>{{ r.user_key }}</td><td><small>{{ r.explanation }}</small>{% if r.event_id %} <a href="/events/{{ r.event_id }}">event</a>{% endif %}</td><td><small>{{ r.policy_ref }}</small></td><td>{{ r.actor }}</td></tr>{% endfor %}
+</table>
+{% else %}<p class="empty">No actions yet.</p>{% endif %}
+
+<h3 id="catalogue">What the platform may do on its own</h3>
+<table><tr><th>Action</th><th>Impact</th><th>Reversible</th><th>Automatic</th></tr>
+{% for c in m.catalogue %}<tr><td>{{ c.label }}</td><td>{{ c.impact }}</td><td>{{ "yes" if c.reversible else "no" }}</td><td>{% if c.auto %}<span class="tag ok">yes, within policy</span>{% else %}<span class="tag">needs approval</span>{% endif %}</td></tr>{% endfor %}
+</table>
+<p class="muted">Change the automatic set with <span class="mono">behavioral_ai.microactions.auto_allowed</span>. High-impact or irreversible actions can never be automatic. In the monitor phase every action is recorded as "would" only.</p>
+{% endblock %}

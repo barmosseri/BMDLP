@@ -211,6 +211,41 @@ async def test_gzip_body_is_redacted_and_recompressed():
 
 
 @pytest.mark.asyncio
+async def test_every_gzip_member_is_inspected_and_forwarded_as_read():
+    """mitmproxy decodes only the first gzip member; an upstream decodes them
+    all, so the secret in a second member used to go out unread."""
+    import gzip
+
+    addon = _secret_addon()
+    f = _flow(content=b"", content_type="text/plain")
+    f.request.headers["Content-Encoding"] = "gzip"
+    f.request.raw_content = gzip.compress(b"hello ") + gzip.compress(f"key {SECRET}".encode())
+
+    await addon.request(f)
+
+    assert f.response is None
+    assert gzip.decompress(f.request.raw_content) == b"hello key [REDACTED]"
+    addon.dlp_engine.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding,pack", [
+    ("gzip", lambda d: __import__("gzip").compress(d)),
+    ("deflate", lambda d: __import__("zlib").compress(d)),
+])
+async def test_bytes_after_compressed_body_are_blocked(encoding, pack):
+    addon = _secret_addon()
+    f = _flow(content=b"", content_type="text/plain")
+    f.request.headers["Content-Encoding"] = encoding
+    f.request.raw_content = pack(b"hello") + f" key {SECRET}".encode()
+
+    await addon.request(f)
+
+    assert f.response.status_code == 415
+    addon.dlp_engine.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "content_type",
     ["application/json; charset=cp037", "text/plain; charset=utf-16", "text/plain; charset=nope"],
@@ -414,8 +449,8 @@ async def test_header_names_matching_a_term_are_renamed():
 
     names = [n.decode() for n, _ in f.request.headers.fields]
     assert not any(SECRET in n for n in names)
-    assert f.request.headers["X-AIDLP-Redacted-Header"] == "one"
-    assert f.request.headers["X-AIDLP-Redacted-Header-2"] == "two"
+    assert f.request.headers["X-BMDLP-Redacted-Header"] == "one"
+    assert f.request.headers["X-BMDLP-Redacted-Header-2"] == "two"
     assert f.request.headers["X-Plain"] == "keep"
     addon.dlp_engine.shutdown()
 

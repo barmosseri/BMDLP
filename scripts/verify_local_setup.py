@@ -12,9 +12,9 @@ Usage:
     python scripts/verify_local_setup.py [target_url]
 
 Environment:
-    AIDLP_PROXY_URL          default http://localhost:8080
-    AIDLP_PROXY__AUTH_TOKEN  sent as Proxy-Authorization when set (the proxy's own
-                             token variable; AIDLP_PROXY_AUTH_TOKEN is still read)
+    BMDLP_PROXY_URL          default http://localhost:8080
+    BMDLP_PROXY__AUTH_TOKEN  sent as Proxy-Authorization when set (the proxy's own
+                             token variable; BMDLP_PROXY_AUTH_TOKEN is still read)
 """
 
 import os
@@ -80,9 +80,9 @@ def verify(proxy_url: str, target_url: str, token: str | None) -> None:
 
 
 def main() -> int:
-    proxy_url = os.environ.get("AIDLP_PROXY_URL", "http://localhost:8080")
+    proxy_url = os.environ.get("BMDLP_PROXY_URL", "http://localhost:8080")
     target_url = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_TARGET
-    token = os.environ.get("AIDLP_PROXY__AUTH_TOKEN") or os.environ.get("AIDLP_PROXY_AUTH_TOKEN")
+    token = os.environ.get("BMDLP_PROXY__AUTH_TOKEN") or os.environ.get("BMDLP_PROXY_AUTH_TOKEN")
 
     try:
         verify(proxy_url, target_url, token)
@@ -93,7 +93,7 @@ def main() -> int:
         print(f"FAIL: could not reach the proxy or the target: {e}")
         print(
             "Check the proxy is running, and that a token is supplied via "
-            "AIDLP_PROXY__AUTH_TOKEN if it binds a non-loopback interface."
+            "BMDLP_PROXY__AUTH_TOKEN if it binds a non-loopback interface."
         )
         return 2
 

@@ -130,7 +130,7 @@ async def test_bad_password_challenges_then_locks_out(engine, tmp_path):
         f = flow(headers={"Proxy-Authorization": basic("CORP\\jdoe", "nope")})
         await addon.request(f)
         assert f.response.status_code == 407
-        assert f.response.headers["Proxy-Authenticate"] == 'Basic realm="IAI ITC DLP"'
+        assert f.response.headers["Proxy-Authenticate"] == 'Basic realm="BMDLP"'
     f = flow(headers={"Proxy-Authorization": basic("CORP\\jdoe")})
     await addon.request(f)
     assert f.response.status_code == 403 and b"proxy_auth_locked" in f.response.content

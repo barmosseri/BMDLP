@@ -89,7 +89,7 @@ class RestScanner:
         if self.cfg.interval_minutes <= 0 or (self._thread and self._thread.is_alive()):
             return
         self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="didlp-at-rest", daemon=True)
+        self._thread = threading.Thread(target=self._loop, name="bmdlp-at-rest", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -120,7 +120,7 @@ class RestScanner:
             started = time.time()
             with self._state_lock:
                 self._current = {"started": started, "targets": targets, **{k: 0 for k in COUNTERS}}
-            with self._db() as conn, ThreadPoolExecutor(self.cfg.threads, thread_name_prefix="didlp-scan") as pool:
+            with self._db() as conn, ThreadPoolExecutor(self.cfg.threads, thread_name_prefix="bmdlp-scan") as pool:
                 for t in targets:
                     if self._stop.is_set():
                         break

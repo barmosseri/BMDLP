@@ -5,9 +5,12 @@ profiles. Used by the dashboard and the end-user portal."""
 from __future__ import annotations
 
 import json
+import logging
 
 from src.dual.gemma import SYSTEM_PROMPT
 from src.dual.models import ACTIONS
+
+logger = logging.getLogger("dual_dlp")
 
 
 class ReviewWorkflow:
@@ -41,11 +44,20 @@ class ReviewWorkflow:
                               note or f"exception {exc['id']} ({scope})", analyst)
         return exc
 
-    def request_exception(self, token: str, client: str, justification: str) -> dict | None:
+    def request_exception(self, token: str, client: str, justification: str, analysis: dict | None = None) -> dict | None:
         t = self.notices.get(token, client)
         if t is None:
             return None
         case = self.cases.open(t["event"], kind="exception_request", justification=justification)
+        behavioral = getattr(self, "behavioral", None)
+        if analysis is None and behavioral is not None and self.cfg.behavioral_ai.enabled \
+                and self.cfg.behavioral_ai.justification.enabled:
+            try:
+                analysis = behavioral.justification_review(t["event"], justification, "exception_request")
+            except Exception:
+                logger.exception("justification analysis failed")
+        if analysis:
+            case["justification_analysis"] = {k: analysis[k] for k in ("verdict", "quality", "risk_delta", "reasons")}
         self.notices.mark(token, "exception_requested")
         self.siem.audit("user_exception_request", src=client, caseId=case["id"],
                         dlpEventId=t["event"].get("id"), dhost=t["event"].get("destination"),

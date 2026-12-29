@@ -1,4 +1,4 @@
-# AI DLP Proxy
+# BMDLP Proxy
 
 ![CI](https://github.com/fabriziosalmi/aidlp/actions/workflows/ci.yml/badge.svg)
 ![Docker](https://github.com/fabriziosalmi/aidlp/actions/workflows/docker-publish.yml/badge.svg)
@@ -13,7 +13,7 @@ A fast, enterprise-grade HTTP/HTTPS Data Loss Prevention (DLP) proxy. It scrubs 
 
 > ⚠️ **Breaking change in 3.0.0: the proxy no longer relays for anonymous callers**
 >
-> `aidlp` doesn't do any authorisation of its own. Anyone who could open a
+> `bmdlp` doesn't do any authorisation of its own. Anyone who could open a
 > connection could make it fetch whatever upstream a request named, and read its
 > unauthenticated Prometheus endpoint. The default bind was `0.0.0.0`, so that
 > meant anyone on the network.
@@ -26,7 +26,7 @@ A fast, enterprise-grade HTTP/HTTPS Data Loss Prevention (DLP) proxy. It scrubs 
 > upstream. `/_health` stays open for container health checks.
 >
 > `docker-compose.yml` now publishes to loopback only and requires
-> `AIDLP_PROXY_AUTH_TOKEN` and `GF_SECURITY_ADMIN_PASSWORD` (see `.env.example`).
+> `BMDLP_PROXY_AUTH_TOKEN` and `GF_SECURITY_ADMIN_PASSWORD` (see `.env.example`).
 > Grafana's default `admin` password is gone.
 
 > ⚠️ **Breaking change in 2.0.0: upstream TLS certificates are now verified**
@@ -51,7 +51,7 @@ A fast, enterprise-grade HTTP/HTTPS Data Loss Prevention (DLP) proxy. It scrubs 
 
 ## Table of Contents
 
-- [IAI ITC DLP](#iai-itc-dlp)
+- [BMDLP](#bmdlp)
 - [Overview](#overview)
 - [Features](#features)
 - [Architecture](#architecture)
@@ -61,9 +61,9 @@ A fast, enterprise-grade HTTP/HTTPS Data Loss Prevention (DLP) proxy. It scrubs 
 - [Observability](#observability)
 - [License](#license)
 
-## IAI ITC DLP
+## BMDLP
 
-`aidlp start` now runs **IAI ITC DLP**. It's a single Python process: no database,
+`bmdlp start` now runs **BMDLP**. It's a single Python process: no database,
 no Prometheus, no Redis, and you don't need Docker. Two independent engines inspect every
 request, and nothing gets forwarded until a deterministic policy says so.
 
@@ -77,7 +77,7 @@ policy -> ALLOW | MASK (verified) | REVIEW (blocked + analyst case) | BLOCK -> d
 
 ```powershell
 # one-time setup: poetry install   (this repo's .venv is already set up)
-$env:DIDLP_ADMIN_PASSWORD = "choose-a-strong-password"      # otherwise one is generated and printed once
+$env:BMDLP_ADMIN_PASSWORD = "choose-a-strong-password"      # otherwise one is generated and printed once
 .\start.bat                                                 # proxy :8080, dashboard http://127.0.0.1:8081/
 ```
 
@@ -94,7 +94,7 @@ so HTTPS traffic can be inspected. Log in to the dashboard as `admin`.
 | `rules` (default in `config.yaml`) | DLP engine (built-in detectors, Presidio, `terms.txt`) plus your custom patterns, then the policy. No AI model. |
 | `dual_strict` | DLP engine plus your custom patterns plus Gemma AI. Both engines have to succeed. If an engine fails, Gemma is disabled, the content isn't supported, or the masking can't be verified, the request is **blocked**. There's no silent fallback. |
 
-Switch modes in **Settings** (it takes effect right away) or with `dual.mode` / `AIDLP_DUAL__MODE`.
+Switch modes in **Settings** (it takes effect right away) or with `dual.mode` / `BMDLP_DUAL__MODE`.
 The old `dlp_only` mode is gone; a stored `dlp_only` is treated as `rules`.
 
 **Monitor only** (Settings, or `dual.monitor_only`): everything gets inspected, logged and alerted on,
@@ -176,7 +176,55 @@ to the events behind it. You'll find it under **Users > User intelligence**, whe
 reset anomalies. Opening a profile needs a stated reason and is sent to the SIEM. See
 [Identity & Behaviour Analytics](docs/concepts/identity-ueba.md).
 
-Edit any `.py` file or dashboard template under `src/` while the proxy runs and it restarts on its own within a few seconds (`start.bat` / `aidlp start` relaunches it). Set `DIDLP_WATCH_SOURCES=0` to turn that off.
+### Behavioral AI
+
+`dual.behavioral_ai` adds the context around each transfer and decides according to the rollout phase. It starts in
+`monitor`, which records and silently alerts. Then comes `coach`, which notifies users and asks for justifications.
+Last is `enforce`. It covers:
+
+- **Context ingestion.** HR, IAM and EDR events arrive at `/api/context/{hr|iam|edr}`, for example offboarding,
+  role changes, or archive creation followed by an upload.
+- **Peer groups.** Users are compared with their department and job function.
+- **Tenant-aware CASB.** Corporate, personal and external Google, Microsoft, GitHub, Slack, Dropbox and Box
+  accounts are told apart, with per-activity rules.
+- **Explainable risk.** One score with a written explanation, versioned by the model that produced it.
+- **Justification analysis.** "testing" doesn't release a warning.
+- **Under Behavioral AI in the dashboard:**
+  - an AI Security Copilot that separates facts, conclusions and hypotheses, each linked to events
+  - policy tuning proposals
+  - shadow data discovery
+  - governed model calibration with rollback
+
+Anything that weakens a policy, adds a classification or changes the model needs an administrator's approval. See
+[Behavioral AI](docs/concepts/behavioral-ai.md).
+
+### Security intelligence
+
+Extensions of Behavioral AI, shown on the Intelligence, Micro-actions and Predictive dashboard tabs:
+
+- **Adversarial evasion detection:**
+  - low-and-slow exfiltration added up across sessions, channels and destinations
+  - entropy, encoding and obfuscation analysis
+  - steganography indicators in images
+  - GenAI prompt intent
+- **Organisational knowledge graph:**
+  - relationships learned from allowed traffic, plus CRM, email, collaboration and identity feeds
+  - approval-gated partner verification
+- **Data lineage:** provenance of documents from CRM, HR, finance, source control and document repositories, kept
+  across renames, edits and format changes.
+- **Autonomous micro-actions:**
+  - dynamic redaction of prompts to GenAI services
+  - document watermarking with an opaque reference, and tracing of leaked files
+  - restricted sessions and remote browser isolation that restore themselves
+  - rate limits, a circuit breaker, and human approval for anything high impact
+- **Predictive risk:**
+  - forecasts of emerging exposure, with evidence and confidence
+  - what-if simulation of up to three policies against history
+  - shadow policies
+
+See [Security intelligence](docs/concepts/security-intelligence.md).
+
+Edit any `.py` file or dashboard template under `src/` while the proxy runs and it restarts on its own within a few seconds (`start.bat` / `bmdlp start` relaunches it). Set `BMDLP_WATCH_SOURCES=0` to turn that off.
 
 ### SIEM integration
 
@@ -244,8 +292,8 @@ runs on one machine only. Worker logs are written to `data\logs\worker-N.log`. M
 [docs/load_testing_report.md](docs/load_testing_report.md); rerun with
 `scripts\run_load_test.ps1 -Workers 8 -Users 1000`.
 
-1. On the proxy machine, set `$env:AIDLP_PROXY__AUTH_TOKEN = "<long random token>"` and `proxy.host: 0.0.0.0`
-   (or `$env:AIDLP_PROXY__HOST = "0.0.0.0"`), then run `start.bat`. Keep the dashboard on `127.0.0.1`.
+1. On the proxy machine, set `$env:BMDLP_PROXY__AUTH_TOKEN = "<long random token>"` and `proxy.host: 0.0.0.0`
+   (or `$env:BMDLP_PROXY__HOST = "0.0.0.0"`), then run `start.bat`. Keep the dashboard on `127.0.0.1`.
 2. Open the port: `New-NetFirewallRule -DisplayName "DLP Proxy" -Direction Inbound -Protocol TCP -LocalPort 8080 -Action Allow`.
 3. On every client, trust the CA `%USERPROFILE%\.mitmproxy\mitmproxy-ca-cert.cer` from the proxy machine
    (Trusted Root Certification Authorities, through GPO or `certutil -addstore root mitmproxy-ca-cert.cer`).
@@ -282,7 +330,7 @@ Any OpenAI-compatible `/v1/chat/completions` endpoint works. Ollama is one
 Set the endpoint, model and API key in **Settings**, then press **Test connection**.
 The API key is write-only and stored encrypted in `data/settings.enc`. The encryption key is `data/settings.key`.
 On Windows it's restricted to the current user, SYSTEM and Administrators; on POSIX a warning is logged if it's
-group- or world-readable. Set `DIDLP_SETTINGS_KEY_FILE` to keep it on a different volume or secrets mount from the
+group- or world-readable. Set `BMDLP_SETTINGS_KEY_FILE` to keep it on a different volume or secrets mount from the
 data, and never back the two up together.
 Non-local endpoints are refused unless you explicitly turn on *Allow external AI runtime*,
 because that sends the full, unredacted request to a third party.
@@ -308,7 +356,7 @@ that analysts can look up.
 
 Logging out revokes the session on the server, and a restart logs everyone out. A request whose `Host` header isn't an
 IP address, `localhost`, this machine's name, the bind address or `proxy.public_host` gets a 400. That's the
-DNS-rebinding guard. To allow more names, list them comma separated in `DIDLP_ALLOWED_HOSTS`.
+DNS-rebinding guard. To allow more names, list them comma separated in `BMDLP_ALLOWED_HOSTS`.
 
 ### What it inspects and how
 
@@ -368,13 +416,14 @@ The full write-up with every config key is in `docs/concepts/capabilities.md`. S
 - WebSocket messages are checked client to server only. Binary WebSocket messages can't be read, so
   `on_unsupported_content` applies to them.
 - RAR archives need `unrar` or `7z` on the PATH. Without them they count as unscannable.
+- Image OCR needs `rapidocr-onnxruntime`, which has no Python 3.13+ wheels. On 3.13+ images get
+  the `ocr_unavailable` reason and `on_unsupported_content` decides what happens.
 - Detection quality depends on your Gemma model and prompt. Measure it on your own data
   before you rely on it. The tests use a fake Gemma transport.
-- The `aidlp stats` command still reads the legacy Prometheus endpoint.
 
 ## Overview
 
-The **AI DLP Proxy** is a secure gateway in front of LLM providers (like OpenAI, Anthropic). It intercepts the traffic and redacts sensitive data in real time. A parallel processing engine combines static rules with NLP models for 100% contextual accuracy, and it never blocks the asynchronous proxy loop while doing it.
+The **BMDLP Proxy** is a secure gateway in front of LLM providers (like OpenAI, Anthropic). It intercepts the traffic and redacts sensitive data in real time. A parallel processing engine combines static rules with NLP models for 100% contextual accuracy, and it never blocks the asynchronous proxy loop while doing it.
 
 ## Features
 
@@ -382,10 +431,10 @@ The **AI DLP Proxy** is a secure gateway in front of LLM providers (like OpenAI,
 - **Asynchronous Worker Queue**: heavy ML inference goes to a bounded `asyncio.Queue` served by dedicated persistent workers, so high concurrency doesn't cause OOM or thread-thrashing.
 - **Multi-process scaling**: with `proxy.workers` > 1, several inspection processes share one coordinator, so capacity grows with CPU cores (measured: 1,000 HTTPS users on 8 workers, 0 leaks; see the [load testing report](docs/load_testing_report.md)).
 - **Atomic Hot-Reload**: polls HashiCorp Vault (or files) every 60 seconds and swaps the redaction terms atomically. Secret rotation needs zero downtime.
-- **Validated Configuration**: `pydantic-settings` validates it in depth, with full support for `AIDLP_`-prefixed environment variables. Unknown keys *inside* a section are rejected outright. Unknown top-level sections are ignored, so a stray `AIDLP_*` variable can't stop startup, but a startup warning names them instead of dropping them silently.
+- **Validated Configuration**: `pydantic-settings` validates it in depth, with full support for `BMDLP_`-prefixed environment variables. Unknown keys *inside* a section are rejected outright. Unknown top-level sections are ignored, so a stray `BMDLP_*` variable can't stop startup, but a startup warning names them instead of dropping them silently.
 - **Smart Body Routing & JSON Parsing**: binary files are left alone. For `application/json` it walks the AST recursively and redacts only string values, so the exact JSON structure and the NLP context survive.
 - **Enterprise Observability**: native Prometheus metrics (`/metrics`) and structured JSON logging.
-- **Fail Closed Security**: when something fails, the hardened safety loop returns a clean JSON 500 error `{"error": {"message": "DLP Policy Violation"}}`, so downstream parsers don't crash.
+- **Fail Closed Security**: when something fails, the hardened safety loop returns a clean JSON 500 error `{"error": {"message": "DLP Policy Violation"}}`, so downstream parsers don't crash. Trust boundaries, threats and controls are in the [threat model](docs/concepts/threat-model.md).
 
 ## Architecture
 
@@ -401,7 +450,7 @@ Sequential replacement would corrupt the ML context, and flattening payloads wou
 ### Local Setup
 ```bash
 git clone https://github.com/fabriziosalmi/aidlp.git
-cd aidlp
+cd bmdlp
 python3 -m venv venv && source venv/bin/activate
 pip install poetry
 poetry install
@@ -414,16 +463,16 @@ poetry run python src/cli.py start --port 8080
 cp .env.example .env          # then fill in both secrets
 docker-compose up --build -d
 curl -x http://localhost:8080 \
-     --proxy-header "Proxy-Authorization: Bearer $AIDLP_PROXY_AUTH_TOKEN" \
+     --proxy-header "Proxy-Authorization: Bearer $BMDLP_PROXY_AUTH_TOKEN" \
      http://httpbin.org/ip
 ```
 Compose publishes to `127.0.0.1` only and won't start until
-`AIDLP_PROXY_AUTH_TOKEN` and `GF_SECURITY_ADMIN_PASSWORD` are set. Neither has
+`BMDLP_PROXY_AUTH_TOKEN` and `GF_SECURITY_ADMIN_PASSWORD` are set. Neither has
 a fallback, so nothing ships with a credential everybody already knows.
 
 ## Configuration
 
-The proxy uses `pydantic-settings`. Configure it through `config.yaml` or environment variables (prefix: `AIDLP_`).
+The proxy uses `pydantic-settings`. Configure it through `config.yaml` or environment variables (prefix: `BMDLP_`).
 
 **Precedence, highest first:** environment variables → `config.yaml` → built-in defaults.
 
@@ -437,7 +486,7 @@ proxy:
   host: 127.0.0.1
   metrics_port: 9090
   metrics_host: 127.0.0.1
-  # Shared secret for Proxy-Authorization. Prefer AIDLP_PROXY__AUTH_TOKEN.
+  # Shared secret for Proxy-Authorization. Prefer BMDLP_PROXY__AUTH_TOKEN.
   # auth_token: null
   # Skip upstream certificate verification. Leave false; see the note below.
   upstream_insecure: false
@@ -454,15 +503,15 @@ dlp:
     type: "vault"
     vault:
       url: "http://localhost:8200"
-      path: "aidlp/terms"
+      path: "bmdlp/terms"
 ```
 
 ### Environment Variables
 You can override any nested setting. For example:
 ```bash
-export AIDLP_PROXY__PORT=8080
-export AIDLP_DLP__SECRETS_PROVIDER__TYPE="vault"
-export AIDLP_DLP__SECRETS_PROVIDER__VAULT__TOKEN="hvs.your_token"
+export BMDLP_PROXY__PORT=8080
+export BMDLP_DLP__SECRETS_PROVIDER__TYPE="vault"
+export BMDLP_DLP__SECRETS_PROVIDER__VAULT__TOKEN="hvs.your_token"
 ```
 
 ## Usage
@@ -484,7 +533,9 @@ curl -x http://localhost:8080 \
 
 ## Observability
 
-Prometheus metrics are at `http://localhost:9090` (loopback by default; see `proxy.metrics_host`).
+Prometheus metrics are at `http://localhost:9090/metrics` (loopback by default; see `proxy.metrics_host`).
+The single process serves them; with `proxy.workers` > 1 the coordinator does, with counters
+aggregated across every worker.
 
 ### Health endpoint
 
@@ -501,9 +552,20 @@ or the term poller stopped. The same compatibility policy as the CLI flags cover
 
 ### Metrics
 
-Traffic:
+Traffic (`bmdlp start`):
 
-- `dlp_flows_seen_total`: every request the proxy saw, inspected or not.
+- `bmdlp_requests_total`: decisions made.
+- `bmdlp_decisions_total{action}`: decisions by action (`allow`, `mask`, `block`, `review`).
+- `bmdlp_entities_detected_total{type}`: sensitive entities found, by type (e.g. `EMAIL_ADDRESS`).
+- `bmdlp_engine_results_total{engine,status}`: per-engine outcomes (for example a Gemma timeout).
+- `bmdlp_not_enforced_total`: non-allow decisions that monitor mode let through.
+- `bmdlp_latency_ms{quantile}`: decision latency p50/p95/p99 over the recent sample window.
+- `bmdlp_uptime_seconds`: seconds since the pipeline started.
+- `dlp_flows_seen_total`: every request the proxy saw, inspected or not (single process only;
+  in cluster mode the workers see the flows).
+
+Traffic (legacy `proxy_core` script mode only):
+
 - `dlp_requests_total`: requests that reached DLP processing.
 - `dlp_redacted_total`: requests where something got redacted.
 - `dlp_pii_detected_total{type}`: PII entities found, by type (e.g. `PERSON`).
@@ -527,8 +589,9 @@ ML pool health:
 - `dlp_ml_degraded_total`: requests forwarded with static-only redaction after
   an ML timeout. It's only non-zero if `dlp.degrade_to_static_on_ml_timeout` is on.
 
-`aidlp stats` shows a subset of these (requests, redactions, PII entities,
-active connections). The full set is on the metrics port.
+`bmdlp stats` shows a summary: from the dashboard when `BMDLP_ADMIN_PASSWORD`
+is set, otherwise from the metrics port. It exits with code 1 when neither is
+reachable. The full set is on the metrics port.
 
 Logs go to stdout as structured JSON. They carry the `X-Request-ID` correlation
 ID, which also gets threaded into the DLP engine, so an ML failure names the

@@ -21,6 +21,7 @@ Integration (addon / upload path):
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import threading
@@ -28,8 +29,9 @@ import uuid
 import zipfile
 from collections import Counter
 from typing import NamedTuple
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape  # nosec B406 - escapes output; nothing is parsed
 
+logger = logging.getLogger("dual_dlp")
 DEFAULT_NAMES = ["Public", "Internal", "Confidential", "Highly Confidential"]
 
 DEFAULT_RULES = [
@@ -53,7 +55,7 @@ POLICY_ACTIONS = ("allow", "alert", "warn", "review", "block")
 
 ALIASES = {
     "general": "Internal", "personal": "Public", "non-business": "Public", "unrestricted": "Public",
-    "internal use only": "Internal", "restricted": "Highly Confidential", "secret": "Highly Confidential",
+    "internal use only": "Internal", "restricted": "Highly Confidential", "secret": "Highly Confidential",  # nosec B105
     "top secret": "Highly Confidential", "strictly confidential": "Highly Confidential",
     "highly confidential": "Highly Confidential", "confidential": "Confidential", "internal": "Internal",
     "public": "Public",
@@ -236,7 +238,7 @@ class Labeler:
                 if m and m.group(2) == "Name" and self.canonical(value):
                     return {"label": self.canonical(value), "source": "pdf", "label_id": m.group(1)}
         except Exception:
-            pass
+            logger.debug("PDF label metadata unreadable; falling back to XMP", exc_info=True)
         m = _XMP_LABEL.search(data[:4_000_000])
         if m:
             canon = self.canonical((m.group(1) or m.group(2)).decode("utf-8", "replace"))

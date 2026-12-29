@@ -93,8 +93,8 @@ class RulesAdmin:
             try:
                 rule.category = Category.parse(rule.category).value
                 rule.severity = Severity.parse(rule.severity).name
-            except KeyError:
-                raise ValueError(f"rule {rule.name}: unknown severity {rule.severity!r}")
+            except KeyError as exc:
+                raise ValueError(f"rule {rule.name}: unknown severity {rule.severity!r}") from exc
             try:
                 (compiled,) = compile_custom_rules([rule.model_dump()])
             except (re.error, regex.error) as e:

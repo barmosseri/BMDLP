@@ -1,8 +1,8 @@
 # Inspection capabilities
 
-This page covers what IAI ITC DLP inspects, how it does it, and the config keys that control each part.
-Every key lives in `config.yaml` and can also be set with an `AIDLP_` environment variable
-(for example `AIDLP_DUAL__FAILURE_MODE=fail_open`).
+This page covers what BMDLP inspects, how it does it, and the config keys that control each part.
+Every key lives in `config.yaml` and can also be set with an `BMDLP_` environment variable
+(for example `BMDLP_DUAL__FAILURE_MODE=fail_open`).
 
 ## Two engines that keep each other current
 
@@ -216,12 +216,17 @@ Bypassed connections are relayed untouched, without inspection. Each one is logg
 
 Multipart forms, JSON, GraphQL (query and variables), NDJSON, form posts and plain text are split into segments
 that keep their location, so masked values go back exactly where they came from. Text before the first and after
-the closing multipart boundary is inspected too. Chunked and resumable uploads
+the closing multipart boundary is inspected too, including any file sent there; a `Content-Type` with two
+`boundary=` parameters is refused. Chunked and resumable uploads
 (tus, Google resumable, S3 multipart, `Content-Range`) are put back together in memory within
 `upload_reassembly_bytes` and checked as a whole file. Each chunk is also checked as it passes: what has
 arrived so far is read (gzip and xz are decompressed, zip and tar entries walked, PDF streams inflated), so an
 upload that never finishes can't slip data through. Partial 7z, rar and bzip2 files can't be read before their
-end and fall under `unscannable.unsupported`; images are read with OCR once complete.
+end and fall under `unscannable.unsupported`; images are read with OCR once complete. A chunk that rewrites
+the start of an upload resets the reading.
+
+Compressed data (gzip, bzip2, xz, and gzip/deflate `Content-Encoding`) is read member by member, and bytes left
+after it fail closed. Zip comments, extra fields and bytes outside the entries are read too.
 
 When a request holds more decodable values (base64 and similar) than the decoding budget allows, the rest
 can't be checked and the request is treated as `unscannable.oversized`.

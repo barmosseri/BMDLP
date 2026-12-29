@@ -1,6 +1,6 @@
 # Redaction Engine
 
-IAI ITC DLP uses an **Advanced Parallel Redaction Engine** to get maximum performance, contextual accuracy, and exact token counting when it sanitizes sensitive data.
+BMDLP uses an **Advanced Parallel Redaction Engine** to get maximum performance, contextual accuracy, and exact token counting when it sanitizes sensitive data.
 
 ## How it Works
 
@@ -25,7 +25,7 @@ The second layer is **Microsoft Presidio** (backed by SpaCy `en_core_web_sm`).
 - **Contextual Integrity**: It runs on the *original*, untouched string, so SpaCy's contextual window is 100% preserved.
 
 ### 3. Merging and Application
-Legacy systems replace text one match at a time, which corrupts the string indices and the context for any model that runs next. IAI ITC DLP avoids that with:
+Legacy systems replace text one match at a time, which corrupts the string indices and the context for any model that runs next. BMDLP avoids that with:
 1. **Overlap Resolution**: Offsets from both extractors are merged and sorted, and overlapping spans are combined in `O(N log N)` time.
 2. **Reverse Application**: The `[REDACTED]` tokens go in backwards (end to start), so early replacements can't shift the offsets of later ones.
 

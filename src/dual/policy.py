@@ -18,7 +18,7 @@ DEFAULT_CATEGORY_ACTIONS = {
     "PII": "mask",
     "FINANCIAL": "mask",
     "CREDENTIAL": "block",
-    "SECRET": "block",
+    "SECRET": "block",  # nosec B105 - not a credential
     "HEALTH": "mask",
     "CONFIDENTIAL": "mask",
     "SOURCE_CODE": "review",

@@ -12,7 +12,7 @@
 1.  **Clone the repository**:
     ```bash
     git clone https://github.com/fabriziosalmi/aidlp.git
-    cd aidlp
+    cd bmdlp
     ```
 
 2.  **Create a virtual environment**:

@@ -1,4 +1,4 @@
-# Contributing to IAI ITC DLP
+# Contributing to BMDLP
 
 Every kind of contribution is welcome. The [Table of Contents](#table-of-contents) lists the ways you can help and how this project handles each one.
 

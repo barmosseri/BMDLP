@@ -1,6 +1,6 @@
-# What is IAI ITC DLP?
+# What is BMDLP?
 
-IAI ITC DLP is a secure gateway that sits between your applications and external LLM providers (OpenAI, Anthropic, or internal models). Its main job is to **stop sensitive data from leaking**.
+BMDLP is a secure gateway that sits between your applications and external LLM providers (OpenAI, Anthropic, or internal models). Its main job is to **stop sensitive data from leaking**.
 
 ## Why use it?
 

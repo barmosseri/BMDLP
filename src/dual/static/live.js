@@ -48,6 +48,15 @@
         var doc = new DOMParser().parseFromString(html, "text/html");
         var fresh = doc.querySelector("main[data-live]");
         if (!fresh) return;
+        // keep sections the analyst opened or closed (help, more filters) as they were
+        var was = {};
+        Array.prototype.forEach.call(main.querySelectorAll("details"), function (d, i) {
+          was[d.id || "#" + i] = d.open;
+        });
+        Array.prototype.forEach.call(fresh.querySelectorAll("details"), function (d, i) {
+          var k = d.id || "#" + i;
+          if (k in was) d.open = was[k];
+        });
         main.innerHTML = fresh.innerHTML;
         document.title = doc.title;
         lastFull = Date.now();

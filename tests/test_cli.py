@@ -158,9 +158,26 @@ def test_stats_success(mock_get):
 @patch("src.cli.requests.get", side_effect=Exception("connection refused"))
 def test_stats_connection_error(mock_get):
     result = runner.invoke(app, ["stats"])
-    assert result.exit_code == 0
+    assert result.exit_code == 1
     assert "Failed to fetch metrics" in result.output
     assert "Ensure the proxy is running." in result.output
+
+
+@patch("src.cli.requests.get")
+def test_stats_reads_dual_pipeline_metrics(mock_get):
+    mock_get.return_value = MagicMock(text=(
+        "bmdlp_requests_total 12.0\n"
+        'bmdlp_decisions_total{action="allow"} 5.0\n'
+        'bmdlp_decisions_total{action="mask"} 6.0\n'
+        'bmdlp_decisions_total{action="block"} 1.0\n'
+        'bmdlp_entities_detected_total{type="EMAIL_ADDRESS"} 4.0\n'
+        'bmdlp_entities_detected_total{type="IBAN_CODE"} 2.0\n'
+    ))
+    result = runner.invoke(app, ["stats"])
+    assert result.exit_code == 0
+    assert "Total Requests: 12" in result.output
+    assert "Mask: 6" in result.output and "Block: 1" in result.output
+    assert "Entities Detected: 6" in result.output
 
 
 @patch("src.cli.requests.get")
@@ -176,7 +193,7 @@ def test_stats_metrics_missing(mock_get):
 
 
 def test_stats_reads_dashboard_when_admin_password_set(monkeypatch):
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "pw")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "pw")
     session = MagicMock()
     session.__enter__.return_value = session
     session.get.return_value = MagicMock(

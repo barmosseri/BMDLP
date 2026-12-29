@@ -1,4 +1,4 @@
-"""Unit tests for the IAI ITC DLP pipeline pieces."""
+"""Unit tests for the BMDLP pipeline pieces."""
 
 import asyncio
 import json
@@ -115,6 +115,22 @@ def test_normalize_skips_browser_generated_headers():
     ]
     norm = normalize("/", [], headers, b"", "")
     assert [s.location for s in norm.segments] == ["header:x-note"]
+
+
+def test_decoding_is_linear_on_long_runs_without_whitespace():
+    import time
+
+    from src import deep_inspect
+
+    # Minified script: one huge token with no whitespace and nothing to decode.
+    # The old `\S*marker\S*` regexes backtracked quadratically over it (~4s here).
+    minified = "abcdef" * 10000 + " x=dana%2Ecohen%40corp.example &#64;y \\u0041z"
+    started = time.perf_counter()
+    variants = dict(deep_inspect.decoded_variants(minified, 1))
+    assert time.perf_counter() - started < 1
+    assert "dana.cohen@corp.example" in variants["url"]
+    assert "@y" in variants["html"]
+    assert "Az" in variants["escape"]
 
 
 def test_normalize_form_and_query_rebuild():
@@ -373,6 +389,26 @@ def test_event_log_cases_stats():
         cases.resolve(case["id"], "nonsense", "", "admin")
     snap = stats.snapshot()
     assert snap["counters"]["action_review"] == 5 and snap["entity_types"]["X"] == 5
+
+
+def test_metrics_exporter_reports_dual_stats():
+    from prometheus_client import CollectorRegistry, generate_latest
+
+    from src.dual.metrics import DualStatsCollector
+
+    stats = Stats()
+    for i in range(25):  # more entity types than snapshot()'s top 20
+        stats.record({"action": "mask" if i else "block", "latency_ms": 10,
+                      "findings": [{"types": [f"T{i}"]}], "engines": {"gemma": "ok"}})
+    registry = CollectorRegistry()
+    registry.register(DualStatsCollector(stats))
+    text = generate_latest(registry).decode()
+    assert "bmdlp_requests_total 25.0" in text
+    assert 'bmdlp_decisions_total{action="mask"} 24.0' in text
+    assert 'bmdlp_decisions_total{action="block"} 1.0' in text
+    assert text.count("bmdlp_entities_detected_total{") == 25
+    assert 'bmdlp_engine_results_total{engine="gemma",status="ok"} 25.0' in text
+    assert 'bmdlp_latency_ms{quantile="0.5"} 10.0' in text
 
 
 def test_event_log_survives_restart_encrypted(tmp_path):

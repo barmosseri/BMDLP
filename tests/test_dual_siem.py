@@ -161,7 +161,7 @@ def test_platform_payloads():
     url, h, body = _req("elastic", url="https://es:9200", token="ZW5jb2RlZA==")
     lines = body.decode().splitlines()
     assert url == "https://es:9200/_bulk" and h["Authorization"] == "ApiKey ZW5jb2RlZA=="
-    assert json.loads(lines[0]) == {"create": {"_index": "logs-iai_itc_dlp-default"}} and len(lines) == 4
+    assert json.loads(lines[0]) == {"create": {"_index": "logs-bmdlp-default"}} and len(lines) == 4
     doc = json.loads(lines[1])
     assert doc["source"]["ip"] == "10.0.0.5" and doc["user"]["name"] == "dana" and doc["event"]["code"] == "DLP_BLOCK"
     assert doc["event"]["kind"] == "alert" and doc["dlp"]["entityTypes"] == "AWS_ACCESS_KEY"
@@ -170,7 +170,7 @@ def test_platform_payloads():
     url, h, body = _req("datadog", site="datadoghq.eu", token="k", tags="env:prod")
     entries = json.loads(body)
     assert url == "https://http-intake.logs.datadoghq.eu/api/v2/logs" and h["DD-API-KEY"] == "k"
-    assert entries[0]["ddsource"] == "iai-itc-dlp" and entries[0]["ddtags"] == "env:prod"
+    assert entries[0]["ddsource"] == "bmdlp" and entries[0]["ddtags"] == "env:prod"
     assert entries[0]["status"] == "error" and len(entries) == 2
 
     url, h, body = _req("sumo", collector_url="https://endpoint.sumologic.com/receiver/v1/http/abc")
@@ -257,7 +257,7 @@ def test_failures_are_counted_and_disabled_sends_nothing(tmp_path, engine):
 
 
 def test_dashboard_siem_page_saves_and_audits_logins(engine, tmp_path, monkeypatch):
-    monkeypatch.setenv("DIDLP_ADMIN_PASSWORD", "correct horse battery")
+    monkeypatch.setenv("BMDLP_ADMIN_PASSWORD", "correct horse battery")
     sink = TcpSink()
     addon = make_addon(engine, tmp_path)
     ensure_admin(addon.runtime)

@@ -368,6 +368,85 @@ def test_derived_budget_exhaustion_fails_closed():
     assert _decision(norm, []).action == Action.BLOCK
 
 
+def _file_part(data: bytes, name: str = "notes.bin") -> bytes:
+    return (b"--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"" + name.encode()
+            + b"\"\r\nContent-Type: application/octet-stream\r\n\r\n" + data + b"\r\n--b1--\r\n")
+
+
+def test_resent_first_chunk_is_read_from_the_start():
+    """Rewriting an upload from offset 0 must not inherit how far the old
+    bytes had been read."""
+    UPLOADS.clear()
+    headers = [("Host", "u.example"), ("Upload-Offset", "0")]
+    benign = b"lorem ipsum dolor " * 400
+    normalize("/files/r", [], headers, _gzip(benign), "application/offset+octet-stream")
+    second = normalize("/files/r", [], headers, _gzip(f"card {CARD}\n".encode() + benign),
+                       "application/offset+octet-stream")
+    assert CARD in _texts(second)
+    UPLOADS.clear()
+
+
+@pytest.mark.parametrize("pack", [_gzip, lambda d: __import__("bz2").compress(d), lambda d: __import__("lzma").compress(d)])
+def test_every_member_of_a_compressed_file_is_read(pack):
+    data = pack(b"hello\n") + pack(_secret_text())
+    whole = normalize("/upload", [], [], _file_part(data, "notes.txt.gz"), "multipart/form-data; boundary=b1")
+    assert CARD in _texts(whole)
+    UPLOADS.clear()
+    chunk = normalize("/up", [], [("Host", "u.example"), ("Content-Range", f"bytes 0-{len(data) - 1}/*")],
+                      data, "application/octet-stream")
+    assert CARD in _texts(chunk)
+    UPLOADS.clear()
+
+
+def test_bytes_after_a_compressed_file_fail_closed():
+    norm = normalize("/upload", [], [], _file_part(_gzip(b"hello") + b"card " + CARD.encode()),
+                     "multipart/form-data; boundary=b1")
+    assert any(code == "corrupted_file" for _k, _l, code in norm.unscannable)
+
+
+def _zip_with_comment(comment: bytes, extra: bytes = b"") -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+        info = zipfile.ZipInfo("a.txt")
+        info.extra = (b"\x42\x42" + len(extra).to_bytes(2, "little") + extra) if extra else b""
+        zf.writestr(info, "hello")
+        zf.comment = comment
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("data", [
+    _zip_with_comment(f"card {CARD}".encode()),
+    _deflated_zip(b"hello") + f"card {CARD}".encode(),
+    _zip_with_comment(b"", extra=f"card {CARD}".encode()),
+])
+def test_zip_bytes_outside_its_entries_are_read(data):
+    norm = normalize("/upload", [], [], _file_part(data, "a.zip"), "multipart/form-data; boundary=b1")
+    assert CARD in _texts(norm)
+
+
+def test_zip_chunk_bytes_after_its_entries_are_read():
+    UPLOADS.clear()
+    data = _deflated_zip(b"hello")
+    data = data[:data.index(b"PK\x01\x02")] + f"card {CARD}\n".encode() * 3
+    norm = normalize("/up", [], [("Host", "u.example"), ("Content-Range", f"bytes 0-{len(data) - 1}/*")],
+                     data, "application/octet-stream")
+    assert CARD in _texts(norm)
+    UPLOADS.clear()
+
+
+def test_multipart_with_two_boundaries_is_refused():
+    body = b"--A\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--A--\r\n"
+    norm = normalize("/upload", [], [], body, "multipart/form-data; boundary=A; boundary=B")
+    assert norm.unsupported == "invalid_multipart"
+
+
+def test_file_in_multipart_epilogue_is_extracted():
+    body = (b"--b1\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhi\r\n--b1--\r\n"
+            + _gzip(f"card {CARD}\n".encode()))
+    norm = normalize("/upload", [], [], body, "multipart/form-data; boundary=b1")
+    assert CARD in _texts(norm)
+
+
 # ------------------------------------------------------------ obfuscation
 
 

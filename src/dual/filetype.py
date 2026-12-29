@@ -218,8 +218,9 @@ def _text_kind(data: bytes) -> str:
         text = sample[:e.start].decode("utf-8")
     if not text:
         return "binary"
-    printable = sum(1 for c in text if c.isprintable() or c in "\r\n\t\f")
-    if printable < 0.9 * len(text):
+    from src.deep_inspect import printable_ratio
+
+    if printable_ratio(text, "\r\n\t\f") < 0.9:
         return "binary"
     stripped = text.lstrip()
     low = stripped[:200].lower()
